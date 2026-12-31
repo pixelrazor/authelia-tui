@@ -17,6 +17,9 @@ func TestValidateHelpers(t *testing.T) {
 	if err := ValidateURL("ftp://auth.example.com"); err == nil {
 		t.Fatalf("expected scheme error")
 	}
+	if err := ValidateURL("https://user:pass@auth.example.com"); err == nil {
+		t.Fatalf("expected embedded credentials error")
+	}
 	if err := ValidateUsername("alice_1"); err != nil {
 		t.Fatalf("unexpected username error: %v", err)
 	}

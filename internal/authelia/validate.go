@@ -32,6 +32,9 @@ func ValidateURL(raw string) error {
 	if u.Host == "" {
 		return fmt.Errorf("url %q is missing host", raw)
 	}
+	if u.User != nil {
+		return errors.New("url must not contain embedded credentials")
+	}
 	return nil
 }
 
