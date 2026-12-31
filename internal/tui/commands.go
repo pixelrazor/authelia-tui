@@ -305,6 +305,11 @@ func workspaceActionSpecs() []actionSpec {
 			},
 		},
 		{
+			ID: "auth.elevate", Key: "E", PaletteTitle: "Elevate Session (OTP / Reauth)",
+			InPalette: true, Available: inWorkspace,
+			Run: func(m *App) tea.Cmd { return m.openElevateSessionForm() },
+		},
+		{
 			ID: "logout", Key: "L", PaletteTitle: "Sign Out / Switch Server",
 			InPalette: true, Available: inWorkspace,
 			Run: func(m *App) tea.Cmd {
@@ -312,9 +317,7 @@ func workspaceActionSpecs() []actionSpec {
 					if !confirmed {
 						return nil
 					}
-					a.sessionGen++
-					a.mode = modeLogin
-					return nil
+					return a.logoutCmd()
 				})
 				return nil
 			},

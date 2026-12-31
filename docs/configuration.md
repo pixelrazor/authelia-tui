@@ -54,3 +54,4 @@
 - **Opt-in file (`file`):** Stored separately from `config.json` at `os.UserCacheDir()/authelia-tui/sessions.json` (`0700` dir / `0600` file, atomic write) so dotfiles remain safe to sync. When the OS keyring is unavailable, `authelia-tui` prompts **once** (remembering your choice even if declined).
 - **Memory-only (`none`):** Sessions live only in memory for the current process.
 - **Passwords are never stored** under any policy, and there is intentionally **no `--password` CLI flag**.
+- **Session lifecycle:** Successful live login or 2FA completion saves the opaque session cookie and CSRF token (plus `Remember session` preference) via the active store; signing out clears the server session and local store entry.

@@ -59,10 +59,33 @@ type KeyringProbeResultMsg struct {
 
 // ConnectResultMsg reports completion of a live portal connection attempt.
 type ConnectResultMsg struct {
+	Gen          uint64
+	URL          string
+	Username     string
+	Backend      Backend
+	Client       *authelia.Client
+	Session      session.Session
+	Needs2FA     bool
+	Available2FA []string
+	IsAdmin      bool
+	Remember     bool
+	Err          error
+}
+
+// PasswordResetDoneMsg reports completion of a password reset step.
+type PasswordResetDoneMsg struct {
+	Gen     uint64
+	Step    int
+	URL     string
+	Summary string
+	Err     error
+}
+
+// ElevationDoneMsg reports completion of an elevation OTP step.
+type ElevationDoneMsg struct {
 	Gen      uint64
-	URL      string
-	Username string
-	Backend  Backend
+	Elevated bool
+	Summary  string
 	Err      error
 }
 
