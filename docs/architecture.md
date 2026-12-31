@@ -20,8 +20,8 @@ internal/
 
 Authelia exposes multiple complementary control surfaces rather than a single API:
 
-1. **YAML Config Files** (`configuration.yml`, `users_database.yml`) — read/validated in PR #1; atomic edit workflows added in PRs #2–#4.
-2. **`authelia` CLI** — optional subprocess adapter for `config validate`, `access-control check-policy`, `storage user totp/webauthn/recovery-codes`, `storage bans`, and `crypto hash`.
+1. **YAML Config Files** (`configuration.yml`, `users_database.yml`) — atomic `0600` [`UsersFileStore`](../internal/authelia/usersfile.go) and comment-preserving `yaml.Node` [`ConfigFileStore`](../internal/authelia/configwrite.go).
+2. **`authelia` CLI** — injectable [`CLIRunner`](../internal/authelia/cli.go) for `config validate` and `access-control check-policy` (gracefully falls back to built-in evaluator when `authelia` is absent).
 3. **HTTP Portal API** — stdlib `net/http` client with cookie jar, CSRF header handling, bounded `io.LimitReader` reads, and timeouts (`/api/health`, `/api/health/verbose`, `/api/state`, `/api/firstfactor`).
 4. **Admin HTTP API (`v4.40+`)** — optional segregated `admin_url` listener supporting `/api/admin/*` user, group, and elevated session endpoints.
 

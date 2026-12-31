@@ -586,10 +586,12 @@ func dedupeSorted(vals []string) []string {
 // LiveBackend connects the TUI to a real Authelia server and/or local YAML
 // configuration files.
 type LiveBackend struct {
-	client     *authelia.Client
-	configPath string
-	usersFile  string
-	usersStore *authelia.UsersFileStore
+	client      *authelia.Client
+	configPath  string
+	usersFile   string
+	usersStore  *authelia.UsersFileStore
+	configStore *authelia.ConfigFileStore
+	cli         *authelia.CLIRunner
 }
 
 // NewLiveBackend constructs a [LiveBackend] backed by client and optional YAML paths.
@@ -598,12 +600,24 @@ func NewLiveBackend(client *authelia.Client, configPath, usersFile string) *Live
 	if usersFile != "" {
 		usersStore = authelia.NewUsersFileStore(usersFile)
 	}
-	return &LiveBackend{
-		client:     client,
-		configPath: configPath,
-		usersFile:  usersFile,
-		usersStore: usersStore,
+	var configStore *authelia.ConfigFileStore
+	if configPath != "" {
+		configStore = authelia.NewConfigFileStore(configPath)
 	}
+	return &LiveBackend{
+		client:      client,
+		configPath:  configPath,
+		usersFile:   usersFile,
+		usersStore:  usersStore,
+		configStore: configStore,
+		cli:         authelia.NewCLIRunner(""),
+	}
+}
+
+// SetCLI configures the authelia binary path used for optional CLI validation
+// and policy checks.
+func (l *LiveBackend) SetCLI(bin string) {
+	l.cli = authelia.NewCLIRunner(bin)
 }
 
 var errNotWiredYet = errors.New("live mutation is not enabled yet — see docs/roadmap.md (PR #3-#6)")
@@ -741,22 +755,48 @@ func (l *LiveBackend) SetGroupMembers(ctx context.Context, name string, members 
 	return errors.New("users_file is required to update group members")
 }
 
-// CreateRule returns a roadmap placeholder until PR #3.
-func (*LiveBackend) CreateRule(context.Context, authelia.AccessRule) error { return errNotWiredYet }
+// CreateRule appends a rule to configuration.yml via [ConfigFileStore].
+func (l *LiveBackend) CreateRule(ctx context.Context, rule authelia.AccessRule) error {
+	if l.configStore == nil {
+		return errors.New("config_path is required to create access rules")
+	}
+	return l.configStore.CreateRule(ctx, rule)
+}
 
-// UpdateRule returns a roadmap placeholder until PR #3.
-func (*LiveBackend) UpdateRule(context.Context, authelia.AccessRule) error { return errNotWiredYet }
+// UpdateRule replaces an existing rule in configuration.yml via [ConfigFileStore].
+func (l *LiveBackend) UpdateRule(ctx context.Context, rule authelia.AccessRule) error {
+	if l.configStore == nil {
+		return errors.New("config_path is required to edit access rules")
+	}
+	return l.configStore.UpdateRule(ctx, rule)
+}
 
-// DeleteRule returns a roadmap placeholder until PR #3.
-func (*LiveBackend) DeleteRule(context.Context, string) error { return errNotWiredYet }
+// DeleteRule removes a rule from configuration.yml via [ConfigFileStore].
+func (l *LiveBackend) DeleteRule(ctx context.Context, id string) error {
+	if l.configStore == nil {
+		return errors.New("config_path is required to delete access rules")
+	}
+	return l.configStore.DeleteRule(ctx, id)
+}
 
-// MoveRule returns a roadmap placeholder until PR #3.
-func (*LiveBackend) MoveRule(context.Context, string, int) error { return errNotWiredYet }
+// MoveRule reorders a rule in configuration.yml via [ConfigFileStore].
+func (l *LiveBackend) MoveRule(ctx context.Context, id string, delta int) error {
+	if l.configStore == nil {
+		return errors.New("config_path is required to reorder access rules")
+	}
+	return l.configStore.MoveRule(ctx, id, delta)
+}
 
-// CheckPolicy evaluates req against the loaded configuration.yml rules.
+// CheckPolicy evaluates req via the authelia CLI when available, falling back
+// to [authelia.EvaluatePolicy] against configuration.yml.
 func (l *LiveBackend) CheckPolicy(ctx context.Context, req authelia.PolicyCheckRequest) (authelia.PolicyCheckResult, error) {
 	if l.configPath == "" {
 		return authelia.PolicyCheckResult{}, errors.New("config_path is required for live policy checks")
+	}
+	if l.cli != nil && l.cli.Available() {
+		if res, err := l.cli.CheckPolicy(ctx, l.configPath, req); err == nil {
+			return res, nil
+		}
 	}
 	sum, err := authelia.LoadConfigSummary(ctx, l.configPath)
 	if err != nil {
@@ -810,13 +850,21 @@ func (*LiveBackend) UnlinkExternalIdentity(context.Context, string) error { retu
 // UpdateSelfProfile returns a roadmap placeholder until PR #6.
 func (*LiveBackend) UpdateSelfProfile(context.Context, string, string) error { return errNotWiredYet }
 
-// ValidateConfig validates the live configuration snapshot.
+// ValidateConfig combines structural validation with `authelia config validate`
+// when the CLI binary is available.
 func (l *LiveBackend) ValidateConfig(ctx context.Context) ([]authelia.ValidationIssue, error) {
 	snap, err := l.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return authelia.ValidateSnapshot(snap), nil
+	issues := authelia.ValidateSnapshot(snap)
+	if l.configPath != "" && l.cli != nil && l.cli.Available() {
+		cliIssues, cliErr := l.cli.ValidateConfig(ctx, l.configPath)
+		if cliErr == nil {
+			issues = append(issues, cliIssues...)
+		}
+	}
+	return issues, nil
 }
 
 // CheckHealth probes the configured live Authelia HTTP server.

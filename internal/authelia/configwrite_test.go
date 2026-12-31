@@ -1,0 +1,63 @@
+package authelia
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestConfigFileStoreRulesPreserveCommentsAndSiblings(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "configuration.yml")
+	initial := `# Top-level homelab config comment
+server:
+  address: tcp://:9091/
+access_control:
+  default_policy: deny
+  rules:
+    - domain: [public.example.com]
+      policy: bypass
+`
+	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+		t.Fatalf("write initial config: %v", err)
+	}
+	store := NewConfigFileStore(path)
+
+	if err := store.CreateRule(ctx, AccessRule{
+		Domains: []string{"app.example.com"}, Subjects: []string{"group:admins"}, Policy: "two_factor",
+	}); err != nil {
+		t.Fatalf("CreateRule failed: %v", err)
+	}
+	if err := store.MoveRule(ctx, "rule-2", -1); err != nil {
+		t.Fatalf("MoveRule failed: %v", err)
+	}
+	if err := store.UpdateRule(ctx, AccessRule{
+		ID: "rule-1", Domains: []string{"app.example.com"}, Policy: "one_factor",
+	}); err != nil {
+		t.Fatalf("UpdateRule failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read updated config: %v", err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "# Top-level homelab config comment") || !strings.Contains(text, "tcp://:9091/") {
+		t.Fatalf("expected comment and sibling section preserved:\n%s", text)
+	}
+
+	sum, err := LoadConfigSummary(ctx, path)
+	if err != nil || len(sum.Rules) != 2 || sum.Rules[0].Policy != "one_factor" {
+		t.Fatalf("unexpected summary: %+v err=%v", sum, err)
+	}
+
+	if err := store.DeleteRule(ctx, "rule-2"); err != nil {
+		t.Fatalf("DeleteRule failed: %v", err)
+	}
+	sum, _ = LoadConfigSummary(ctx, path)
+	if len(sum.Rules) != 1 {
+		t.Fatalf("expected 1 rule after delete, got %d", len(sum.Rules))
+	}
+}

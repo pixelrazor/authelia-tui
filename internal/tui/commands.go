@@ -151,6 +151,19 @@ func workspaceActionSpecs() []actionSpec {
 			Run:       func(m *App) tea.Cmd { return m.moveSelectedRule(1) },
 		},
 		{
+			ID: "rule.subjects", Key: "s", FooterLabel: "subjects", MenuLabel: "Pick Subjects...", PaletteTitle: "Pick Access Rule Subjects",
+			MenuGroup: 0, InContext: true, InPalette: true,
+			Available: isAdminTab(TabRules),
+			InFooter:  isAdminTab(TabRules),
+			Run:       func(m *App) tea.Cmd { return m.openRuleSubjectsMulti() },
+		},
+		{
+			ID: "rule.methods", Key: "m", MenuLabel: "Pick HTTP Methods...", PaletteTitle: "Pick Access Rule Methods",
+			MenuGroup: 0, InContext: true, InPalette: true,
+			Available: isAdminTab(TabRules),
+			Run:       func(m *App) tea.Cmd { return m.openRuleMethodsMulti() },
+		},
+		{
 			ID: "policy.check", Key: "c", FooterLabel: "check", MenuLabel: "Check Policy...", EmptyMenuLabel: "Check Policy...",
 			PaletteTitle: "Check Access Control Policy", MenuGroup: 0, InContext: true, InEmptyMenu: true, InPalette: true,
 			Available: func(m App) bool { return inWorkspace(m) && !m.selfService },
