@@ -219,3 +219,144 @@ func ruleIndexFromID(id string, total int) (int, error) {
 	}
 	return n - 1, nil
 }
+
+// CreateOIDCClient appends a validated [OIDCClient] under identity_providers.oidc.clients.
+func (s *ConfigFileStore) CreateOIDCClient(ctx context.Context, client OIDCClient) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := ValidateOIDCClient(client); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc, err := s.readDocLocked()
+	if err != nil {
+		return err
+	}
+	seq := ensureNestedSequence(docRootMap(doc), "identity_providers", "oidc", "clients")
+	if findOIDCClientIndex(seq, client.ClientID) >= 0 {
+		return fmt.Errorf("oidc client %q already exists", client.ClientID)
+	}
+	node, err := marshalToYAMLNode(client)
+	if err != nil {
+		return err
+	}
+	seq.Content = append(seq.Content, node)
+	return s.writeDocLocked(doc)
+}
+
+// UpdateOIDCClient replaces mutable fields for client.ClientID while preserving
+// any existing client_secret digest node.
+func (s *ConfigFileStore) UpdateOIDCClient(ctx context.Context, client OIDCClient) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := ValidateOIDCClient(client); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc, err := s.readDocLocked()
+	if err != nil {
+		return err
+	}
+	seq := ensureNestedSequence(docRootMap(doc), "identity_providers", "oidc", "clients")
+	idx := findOIDCClientIndex(seq, client.ClientID)
+	if idx < 0 {
+		return fmt.Errorf("oidc client %q not found", client.ClientID)
+	}
+	existingSecret := getMapScalar(seq.Content[idx], "client_secret")
+	node, err := marshalToYAMLNode(client)
+	if err != nil {
+		return err
+	}
+	if existingSecret != "" && !client.Public {
+		setMapScalar(node, "client_secret", existingSecret)
+	}
+	seq.Content[idx] = node
+	return s.writeDocLocked(doc)
+}
+
+// RotateOIDCClientSecret generates a new PBKDF2-SHA512 secret digest for a
+// confidential client, writes it atomically to configuration.yml, and returns
+// the plaintext secret once.
+func (s *ConfigFileStore) RotateOIDCClientSecret(ctx context.Context, clientID string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	plain, digest, err := GenerateClientSecret(defaultSecretLen)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc, err := s.readDocLocked()
+	if err != nil {
+		return "", err
+	}
+	seq := ensureNestedSequence(docRootMap(doc), "identity_providers", "oidc", "clients")
+	idx := findOIDCClientIndex(seq, clientID)
+	if idx < 0 {
+		return "", fmt.Errorf("oidc client %q not found", clientID)
+	}
+	if getMapScalar(seq.Content[idx], "public") == "true" {
+		return "", fmt.Errorf("public client %q cannot have a client_secret", clientID)
+	}
+	setMapScalar(seq.Content[idx], "client_secret", digest)
+	if err := s.writeDocLocked(doc); err != nil {
+		return "", err
+	}
+	return plain, nil
+}
+
+// DeleteOIDCClient removes the client identified by clientID.
+func (s *ConfigFileStore) DeleteOIDCClient(ctx context.Context, clientID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc, err := s.readDocLocked()
+	if err != nil {
+		return err
+	}
+	seq := ensureNestedSequence(docRootMap(doc), "identity_providers", "oidc", "clients")
+	idx := findOIDCClientIndex(seq, clientID)
+	if idx < 0 {
+		return fmt.Errorf("oidc client %q not found", clientID)
+	}
+	seq.Content = append(seq.Content[:idx], seq.Content[idx+1:]...)
+	return s.writeDocLocked(doc)
+}
+
+func findOIDCClientIndex(seq *yaml.Node, clientID string) int {
+	for i, entry := range seq.Content {
+		if entry.Kind == yaml.MappingNode && getMapScalar(entry, "client_id") == clientID {
+			return i
+		}
+	}
+	return -1
+}
+
+func getMapScalar(m *yaml.Node, key string) string {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key && m.Content[i+1].Kind == yaml.ScalarNode {
+			return m.Content[i+1].Value
+		}
+	}
+	return ""
+}
+
+func setMapScalar(m *yaml.Node, key, val string) {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: val}
+			return
+		}
+	}
+	m.Content = append(m.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: val},
+	)
+}

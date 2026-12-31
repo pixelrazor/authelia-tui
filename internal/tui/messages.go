@@ -20,6 +20,15 @@ type MutationResultMsg struct {
 	Select  string
 }
 
+// OIDCSecretRotatedMsg delivers a newly generated OIDC client secret to be
+// displayed once and never persisted or logged.
+type OIDCSecretRotatedMsg struct {
+	Gen      uint64
+	ClientID string
+	Secret   string
+	Err      error
+}
+
 // PolicyCheckDoneMsg delivers the outcome of an access-control simulation.
 type PolicyCheckDoneMsg struct {
 	Gen    uint64

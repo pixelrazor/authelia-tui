@@ -164,6 +164,26 @@ func workspaceActionSpecs() []actionSpec {
 			Run:       func(m *App) tea.Cmd { return m.openRuleMethodsMulti() },
 		},
 		{
+			ID: "oidc.secret", Key: "S", FooterLabel: "secret", MenuLabel: "Rotate Secret...", PaletteTitle: "Rotate OIDC Client Secret",
+			MenuGroup: 0, InContext: true, InPalette: true,
+			Available: isAdminTab(TabOIDC),
+			InFooter:  isAdminTab(TabOIDC),
+			Run:       func(m *App) tea.Cmd { return m.openRotateOIDCSecretConfirm() },
+		},
+		{
+			ID: "oidc.scopes", Key: "s", FooterLabel: "scopes", MenuLabel: "Edit Scopes...", PaletteTitle: "Edit OIDC Client Scopes",
+			MenuGroup: 0, InContext: true, InPalette: true,
+			Available: isAdminTab(TabOIDC),
+			InFooter:  isAdminTab(TabOIDC),
+			Run:       func(m *App) tea.Cmd { return m.openOIDCScopesMulti() },
+		},
+		{
+			ID: "oidc.grants", Key: "g", MenuLabel: "Edit Grant Types...", PaletteTitle: "Edit OIDC Client Grant Types",
+			MenuGroup: 0, InContext: true, InPalette: true,
+			Available: isAdminTab(TabOIDC),
+			Run:       func(m *App) tea.Cmd { return m.openOIDCGrantsMulti() },
+		},
+		{
 			ID: "policy.check", Key: "c", FooterLabel: "check", MenuLabel: "Check Policy...", EmptyMenuLabel: "Check Policy...",
 			PaletteTitle: "Check Access Control Policy", MenuGroup: 0, InContext: true, InEmptyMenu: true, InPalette: true,
 			Available: func(m App) bool { return inWorkspace(m) && !m.selfService },

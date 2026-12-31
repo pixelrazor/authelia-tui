@@ -37,6 +37,9 @@ type Backend interface {
 	CreateOIDCClient(ctx context.Context, client authelia.OIDCClient) error
 	UpdateOIDCClient(ctx context.Context, client authelia.OIDCClient) error
 	DeleteOIDCClient(ctx context.Context, clientID string) error
+	RotateOIDCClientSecret(ctx context.Context, clientID string) (string, error)
+	SetOIDCClientScopes(ctx context.Context, clientID string, scopes []string) error
+	SetOIDCClientGrants(ctx context.Context, clientID string, grants []string) error
 
 	RevokeSession(ctx context.Context, id string) error
 	RevokeUserSessions(ctx context.Context, username string) error
@@ -411,6 +414,49 @@ func (d *DemoBackend) DeleteOIDCClient(_ context.Context, clientID string) error
 		return fmt.Errorf("oidc client %q not found", clientID)
 	}
 	d.snap.OIDCClients = slices.Delete(d.snap.OIDCClients, idx, idx+1)
+	return nil
+}
+
+// RotateOIDCClientSecret generates a one-time secret for a confidential client.
+func (d *DemoBackend) RotateOIDCClientSecret(_ context.Context, clientID string) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.OIDCClients, func(c authelia.OIDCClient) bool { return c.ClientID == clientID })
+	if idx < 0 {
+		return "", fmt.Errorf("oidc client %q not found", clientID)
+	}
+	if d.snap.OIDCClients[idx].Public {
+		return "", fmt.Errorf("public client %q cannot have a client_secret", clientID)
+	}
+	plain, _, err := authelia.GenerateClientSecret(32)
+	if err != nil {
+		return "", err
+	}
+	d.snap.OIDCClients[idx].HasSecret = true
+	return plain, nil
+}
+
+// SetOIDCClientScopes updates scopes for clientID.
+func (d *DemoBackend) SetOIDCClientScopes(_ context.Context, clientID string, scopes []string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.OIDCClients, func(c authelia.OIDCClient) bool { return c.ClientID == clientID })
+	if idx < 0 {
+		return fmt.Errorf("oidc client %q not found", clientID)
+	}
+	d.snap.OIDCClients[idx].Scopes = dedupeSorted(scopes)
+	return nil
+}
+
+// SetOIDCClientGrants updates grant_types for clientID.
+func (d *DemoBackend) SetOIDCClientGrants(_ context.Context, clientID string, grants []string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.OIDCClients, func(c authelia.OIDCClient) bool { return c.ClientID == clientID })
+	if idx < 0 {
+		return fmt.Errorf("oidc client %q not found", clientID)
+	}
+	d.snap.OIDCClients[idx].GrantTypes = dedupeSorted(grants)
 	return nil
 }
 
@@ -805,18 +851,73 @@ func (l *LiveBackend) CheckPolicy(ctx context.Context, req authelia.PolicyCheckR
 	return authelia.EvaluatePolicy(sum.DefaultPolicy, sum.Rules, req), nil
 }
 
-// CreateOIDCClient returns a roadmap placeholder until PR #4.
-func (*LiveBackend) CreateOIDCClient(context.Context, authelia.OIDCClient) error {
-	return errNotWiredYet
+// CreateOIDCClient appends a validated OIDC client to configuration.yml.
+func (l *LiveBackend) CreateOIDCClient(ctx context.Context, client authelia.OIDCClient) error {
+	if l.configStore == nil {
+		return errors.New("config_path is required to create OIDC clients")
+	}
+	return l.configStore.CreateOIDCClient(ctx, client)
 }
 
-// UpdateOIDCClient returns a roadmap placeholder until PR #4.
-func (*LiveBackend) UpdateOIDCClient(context.Context, authelia.OIDCClient) error {
-	return errNotWiredYet
+// UpdateOIDCClient updates an OIDC client preserving its client_secret digest.
+func (l *LiveBackend) UpdateOIDCClient(ctx context.Context, client authelia.OIDCClient) error {
+	if l.configStore == nil {
+		return errors.New("config_path is required to update OIDC clients")
+	}
+	return l.configStore.UpdateOIDCClient(ctx, client)
 }
 
-// DeleteOIDCClient returns a roadmap placeholder until PR #4.
-func (*LiveBackend) DeleteOIDCClient(context.Context, string) error { return errNotWiredYet }
+// DeleteOIDCClient removes an OIDC client from configuration.yml.
+func (l *LiveBackend) DeleteOIDCClient(ctx context.Context, clientID string) error {
+	if l.configStore == nil {
+		return errors.New("config_path is required to delete OIDC clients")
+	}
+	return l.configStore.DeleteOIDCClient(ctx, clientID)
+}
+
+// RotateOIDCClientSecret rotates a confidential client secret in configuration.yml.
+func (l *LiveBackend) RotateOIDCClientSecret(ctx context.Context, clientID string) (string, error) {
+	if l.configStore == nil {
+		return "", errors.New("config_path is required to rotate OIDC client secrets")
+	}
+	return l.configStore.RotateOIDCClientSecret(ctx, clientID)
+}
+
+// SetOIDCClientScopes updates scopes for clientID in configuration.yml.
+func (l *LiveBackend) SetOIDCClientScopes(ctx context.Context, clientID string, scopes []string) error {
+	if l.configStore == nil {
+		return errors.New("config_path is required to update OIDC client scopes")
+	}
+	sum, err := authelia.LoadConfigSummary(ctx, l.configPath)
+	if err != nil {
+		return err
+	}
+	for _, c := range sum.OIDCClients {
+		if c.ClientID == clientID {
+			c.Scopes = slices.Clone(scopes)
+			return l.configStore.UpdateOIDCClient(ctx, c)
+		}
+	}
+	return fmt.Errorf("oidc client %q not found", clientID)
+}
+
+// SetOIDCClientGrants updates grant types for clientID in configuration.yml.
+func (l *LiveBackend) SetOIDCClientGrants(ctx context.Context, clientID string, grants []string) error {
+	if l.configStore == nil {
+		return errors.New("config_path is required to update OIDC client grants")
+	}
+	sum, err := authelia.LoadConfigSummary(ctx, l.configPath)
+	if err != nil {
+		return err
+	}
+	for _, c := range sum.OIDCClients {
+		if c.ClientID == clientID {
+			c.GrantTypes = slices.Clone(grants)
+			return l.configStore.UpdateOIDCClient(ctx, c)
+		}
+	}
+	return fmt.Errorf("oidc client %q not found", clientID)
+}
 
 // RevokeSession returns a roadmap placeholder until PR #6.
 func (*LiveBackend) RevokeSession(context.Context, string) error { return errNotWiredYet }
