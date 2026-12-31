@@ -2,6 +2,9 @@ package tui
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base32"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -46,11 +49,15 @@ type Backend interface {
 	DeleteTOTP(ctx context.Context, username string) error
 	RenameWebAuthn(ctx context.Context, id, description string) error
 	DeleteWebAuthn(ctx context.Context, id string) error
-	RegenerateRecoveryCodes(ctx context.Context, username string) (authelia.RecoveryCodesStatus, error)
+	RegenerateRecoveryCodes(ctx context.Context, username string) (authelia.RecoveryCodesStatus, []string, error)
 	AddBan(ctx context.Context, ban authelia.RegulationBan) error
 	RevokeBan(ctx context.Context, id string) error
 	UnlinkExternalIdentity(ctx context.Context, id string) error
 	UpdateSelfProfile(ctx context.Context, preferred2FA, locale string) error
+	ChangeOwnPassword(ctx context.Context, oldPass, newPass string) error
+	RegisterTOTP(ctx context.Context, username string) (string, error)
+	SelectDuoDevice(ctx context.Context, device string) error
+	SignOutAllOwnSessions(ctx context.Context) error
 
 	ValidateConfig(ctx context.Context) ([]authelia.ValidationIssue, error)
 	CheckHealth(ctx context.Context) (authelia.HealthStatus, error)
@@ -524,14 +531,23 @@ func (d *DemoBackend) DeleteWebAuthn(_ context.Context, id string) error {
 	return nil
 }
 
-// RegenerateRecoveryCodes resets recovery code inventory to 8 fresh codes.
-func (d *DemoBackend) RegenerateRecoveryCodes(_ context.Context, username string) (authelia.RecoveryCodesStatus, error) {
+// RegenerateRecoveryCodes resets recovery code inventory to 8 fresh random codes.
+func (d *DemoBackend) RegenerateRecoveryCodes(_ context.Context, username string) (authelia.RecoveryCodesStatus, []string, error) {
+	codes := make([]string, 8)
+	var buf [4]byte
+	for i := range codes {
+		if _, err := rand.Read(buf[:]); err != nil {
+			return authelia.RecoveryCodesStatus{}, nil, fmt.Errorf("generate recovery code: %w", err)
+		}
+		raw := strings.ToUpper(hex.EncodeToString(buf[:]))
+		codes[i] = raw[:4] + "-" + raw[4:]
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	status := authelia.RecoveryCodesStatus{
 		Username:    username,
-		Total:       8,
-		Remaining:   8,
+		Total:       len(codes),
+		Remaining:   len(codes),
 		GeneratedAt: time.Now().UTC(),
 	}
 	idx := slices.IndexFunc(d.snap.RecoveryCodes, func(r authelia.RecoveryCodesStatus) bool { return r.Username == username })
@@ -540,7 +556,7 @@ func (d *DemoBackend) RegenerateRecoveryCodes(_ context.Context, username string
 	} else {
 		d.snap.RecoveryCodes = append(d.snap.RecoveryCodes, status)
 	}
-	return status, nil
+	return status, codes, nil
 }
 
 // AddBan records a manual regulation ban.
@@ -592,6 +608,84 @@ func (d *DemoBackend) UpdateSelfProfile(_ context.Context, preferred2FA, locale 
 			d.snap.Users[i].Locale = d.snap.CurrentUser.Locale
 		}
 	}
+	return nil
+}
+
+// ChangeOwnPassword updates password metadata for the active demo user without
+// storing or logging either plaintext password.
+func (d *DemoBackend) ChangeOwnPassword(_ context.Context, oldPass, newPass string) error {
+	if strings.TrimSpace(oldPass) == "" {
+		return errors.New("current password is required")
+	}
+	if len(newPass) < 8 {
+		return errors.New("password must be at least 8 characters")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i := range d.snap.Users {
+		if d.snap.Users[i].Username == d.snap.CurrentUser.Username {
+			d.snap.Users[i].PasswordSet = true
+		}
+	}
+	return nil
+}
+
+// RegisterTOTP generates a fresh random TOTP enrollment URI for username.
+func (d *DemoBackend) RegisterTOTP(_ context.Context, username string) (string, error) {
+	if err := authelia.ValidateUsername(username); err != nil {
+		return "", err
+	}
+	raw := make([]byte, 20)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("generate totp secret: %w", err)
+	}
+	secret := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw)
+	uri := fmt.Sprintf("otpauth://totp/Authelia:%s?secret=%s&issuer=Authelia&algorithm=SHA1&digits=6&period=30", username, secret)
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cfg := authelia.TOTPConfig{
+		Username:  username,
+		Issuer:    "Authelia",
+		Algorithm: "SHA1",
+		Digits:    6,
+		Period:    30,
+		CreatedAt: time.Now().UTC(),
+	}
+	idx := slices.IndexFunc(d.snap.TOTPConfigs, func(t authelia.TOTPConfig) bool { return t.Username == username })
+	if idx >= 0 {
+		d.snap.TOTPConfigs[idx] = cfg
+	} else {
+		d.snap.TOTPConfigs = append(d.snap.TOTPConfigs, cfg)
+	}
+	for i := range d.snap.Users {
+		if d.snap.Users[i].Username == username {
+			d.snap.Users[i].HasTOTP = true
+		}
+	}
+	return uri, nil
+}
+
+// SelectDuoDevice updates the preferred Duo Push device for the active user.
+func (d *DemoBackend) SelectDuoDevice(_ context.Context, device string) error {
+	device = strings.TrimSpace(device)
+	if device == "" {
+		return errors.New("duo device must not be empty")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.snap.CurrentUser.DuoDeviceSelected = device
+	return nil
+}
+
+// SignOutAllOwnSessions revokes all active sessions owned by the current user.
+func (d *DemoBackend) SignOutAllOwnSessions(_ context.Context) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	user := d.snap.CurrentUser.Username
+	d.snap.Sessions = slices.DeleteFunc(d.snap.Sessions, func(s authelia.SessionRecord) bool {
+		return s.Username == user
+	})
 	return nil
 }
 
@@ -666,9 +760,8 @@ func (l *LiveBackend) SetCLI(bin string) {
 	l.cli = authelia.NewCLIRunner(bin)
 }
 
-var errNotWiredYet = errors.New("live mutation is not enabled yet — see docs/roadmap.md (PR #3-#6)")
-
-// Snapshot reads live health/state and any configured YAML files.
+// Snapshot reads live health/state, self-service metadata, CLI storage info, and
+// any configured YAML files.
 func (l *LiveBackend) Snapshot(ctx context.Context) (authelia.Snapshot, error) {
 	snap := authelia.Snapshot{
 		Server: authelia.ServerInfo{
@@ -681,6 +774,30 @@ func (l *LiveBackend) Snapshot(ctx context.Context) (authelia.Snapshot, error) {
 		if h, err := l.client.CheckHealthVerbose(ctx); err == nil {
 			snap.Health = h
 		}
+		if pcfg, err := l.client.GetConfiguration(ctx); err == nil {
+			snap.Server.PasswordChangeOff = pcfg.PasswordChangeDisabled
+			snap.Server.PasswordResetOff = pcfg.PasswordResetDisabled
+			snap.Server.RecoveryCodesOff = pcfg.RecoveryCodesDisabled
+		}
+		if info, err := l.client.GetUserInfo(ctx); err == nil {
+			snap.CurrentUser.DisplayName = info.DisplayName
+			if len(info.Emails) > 0 {
+				snap.CurrentUser.Email = info.Emails[0]
+			}
+			snap.CurrentUser.Preferred2FA = info.Method
+		}
+		if totp, err := l.client.GetTOTP(ctx); err == nil && totp.Username != "" {
+			snap.TOTPConfigs = []authelia.TOTPConfig{totp}
+		}
+		if creds, err := l.client.ListWebAuthnCredentials(ctx); err == nil {
+			snap.WebAuthn = creds
+		}
+		if rc, err := l.client.GetRecoveryCodesStatus(ctx); err == nil && rc.Total > 0 {
+			snap.RecoveryCodes = []authelia.RecoveryCodesStatus{rc}
+		}
+		if links, err := l.client.ListExternalIdentityLinks(ctx); err == nil {
+			snap.ExternalLinks = links
+		}
 	}
 	if l.configPath != "" {
 		sum, err := authelia.LoadConfigSummary(ctx, l.configPath)
@@ -691,6 +808,17 @@ func (l *LiveBackend) Snapshot(ctx context.Context) (authelia.Snapshot, error) {
 		snap.Rules = sum.Rules
 		snap.OIDCClients = sum.OIDCClients
 		snap.ConfigSections = sum.Sections
+		if l.cli != nil && l.cli.Available() {
+			if bans, err := l.cli.BansList(ctx, l.configPath); err == nil {
+				snap.RegulationBans = bans
+			}
+			if schema, err := l.cli.SchemaInfo(ctx, l.configPath); err == nil {
+				snap.Server.SchemaVersion = schema
+			}
+			if n, err := l.cli.AuthLogStats(ctx, l.configPath); err == nil {
+				snap.Server.AuthLogEntriesCount = n
+			}
+		}
 	}
 	if l.usersStore != nil {
 		users, err := l.usersStore.ListUsers(ctx)
@@ -919,37 +1047,131 @@ func (l *LiveBackend) SetOIDCClientGrants(ctx context.Context, clientID string, 
 	return fmt.Errorf("oidc client %q not found", clientID)
 }
 
-// RevokeSession returns a roadmap placeholder until PR #6.
-func (*LiveBackend) RevokeSession(context.Context, string) error { return errNotWiredYet }
-
-// RevokeUserSessions returns a roadmap placeholder until PR #6.
-func (*LiveBackend) RevokeUserSessions(context.Context, string) error { return errNotWiredYet }
-
-// DeleteTOTP returns a roadmap placeholder until PR #6.
-func (*LiveBackend) DeleteTOTP(context.Context, string) error { return errNotWiredYet }
-
-// RenameWebAuthn returns a roadmap placeholder until PR #6.
-func (*LiveBackend) RenameWebAuthn(context.Context, string, string) error { return errNotWiredYet }
-
-// DeleteWebAuthn returns a roadmap placeholder until PR #6.
-func (*LiveBackend) DeleteWebAuthn(context.Context, string) error { return errNotWiredYet }
-
-// RegenerateRecoveryCodes returns a roadmap placeholder until PR #6.
-func (*LiveBackend) RegenerateRecoveryCodes(context.Context, string) (authelia.RecoveryCodesStatus, error) {
-	return authelia.RecoveryCodesStatus{}, errNotWiredYet
+// RevokeSession revokes an active session owned by the signed-in user.
+func (l *LiveBackend) RevokeSession(ctx context.Context, id string) error {
+	if l.client == nil {
+		return errors.New("live server url is required to revoke sessions")
+	}
+	return l.client.RevokeOwnSession(ctx, id)
 }
 
-// AddBan returns a roadmap placeholder until PR #6.
-func (*LiveBackend) AddBan(context.Context, authelia.RegulationBan) error { return errNotWiredYet }
+// RevokeUserSessions logs out all sessions for username via the Admin API.
+func (l *LiveBackend) RevokeUserSessions(ctx context.Context, username string) error {
+	if l.client == nil {
+		return errors.New("live server url with admin API is required to revoke user sessions")
+	}
+	return l.client.AdminLogoutUser(ctx, username)
+}
 
-// RevokeBan returns a roadmap placeholder until PR #6.
-func (*LiveBackend) RevokeBan(context.Context, string) error { return errNotWiredYet }
+// DeleteTOTP removes a user's TOTP config via the authelia CLI or self-service API.
+func (l *LiveBackend) DeleteTOTP(ctx context.Context, username string) error {
+	if l.configPath != "" && l.cli != nil && l.cli.Available() && username != "" {
+		return l.cli.TOTPDelete(ctx, l.configPath, username)
+	}
+	if l.client != nil {
+		return l.client.DeleteTOTP(ctx)
+	}
+	return errors.New("configure live server url or authelia CLI with config_path to delete TOTP")
+}
 
-// UnlinkExternalIdentity returns a roadmap placeholder until PR #6.
-func (*LiveBackend) UnlinkExternalIdentity(context.Context, string) error { return errNotWiredYet }
+// RenameWebAuthn updates a security key description via the self-service API.
+func (l *LiveBackend) RenameWebAuthn(ctx context.Context, id, description string) error {
+	if l.client == nil {
+		return errors.New("live server url is required to rename WebAuthn credentials")
+	}
+	return l.client.RenameWebAuthnCredential(ctx, id, description)
+}
 
-// UpdateSelfProfile returns a roadmap placeholder until PR #6.
-func (*LiveBackend) UpdateSelfProfile(context.Context, string, string) error { return errNotWiredYet }
+// DeleteWebAuthn revokes a security key via the self-service API or CLI.
+func (l *LiveBackend) DeleteWebAuthn(ctx context.Context, id string) error {
+	if l.client != nil {
+		return l.client.DeleteWebAuthnCredential(ctx, id)
+	}
+	if l.configPath != "" && l.cli != nil && l.cli.Available() {
+		return l.cli.WebAuthnDelete(ctx, l.configPath, id)
+	}
+	return errors.New("configure live server url or authelia CLI with config_path to delete WebAuthn credentials")
+}
+
+// RegenerateRecoveryCodes replaces recovery codes via the self-service API and
+// returns the one-time plaintext codes.
+func (l *LiveBackend) RegenerateRecoveryCodes(ctx context.Context, _ string) (authelia.RecoveryCodesStatus, []string, error) {
+	if l.client == nil {
+		return authelia.RecoveryCodesStatus{}, nil, errors.New("live server url is required to regenerate recovery codes")
+	}
+	return l.client.GenerateRecoveryCodes(ctx)
+}
+
+// AddBan adds a regulation ban via `authelia storage bans`.
+func (l *LiveBackend) AddBan(ctx context.Context, ban authelia.RegulationBan) error {
+	if l.configPath == "" || l.cli == nil || !l.cli.Available() {
+		return errors.New("authelia CLI and config_path are required to add regulation bans")
+	}
+	return l.cli.BanAdd(ctx, l.configPath, ban)
+}
+
+// RevokeBan removes a regulation ban via `authelia storage bans revoke`.
+func (l *LiveBackend) RevokeBan(ctx context.Context, id string) error {
+	if l.configPath == "" || l.cli == nil || !l.cli.Available() {
+		return errors.New("authelia CLI and config_path are required to revoke regulation bans")
+	}
+	return l.cli.BanRevoke(ctx, l.configPath, id)
+}
+
+// UnlinkExternalIdentity disconnects an external OIDC identity link.
+func (l *LiveBackend) UnlinkExternalIdentity(ctx context.Context, id string) error {
+	if l.client == nil {
+		return errors.New("live server url is required to unlink external identities")
+	}
+	return l.client.DeleteExternalIdentityLink(ctx, id)
+}
+
+// UpdateSelfProfile updates preferred 2FA method via the self-service API.
+func (l *LiveBackend) UpdateSelfProfile(ctx context.Context, preferred2FA, _ string) error {
+	if l.client == nil {
+		return errors.New("live server url is required to update account preferences")
+	}
+	if preferred2FA == "" {
+		return nil
+	}
+	return l.client.SetPreferred2FA(ctx, preferred2FA)
+}
+
+// ChangeOwnPassword updates the signed-in user's password via the portal API.
+func (l *LiveBackend) ChangeOwnPassword(ctx context.Context, oldPass, newPass string) error {
+	if l.client == nil {
+		return errors.New("live server url is required to change your password")
+	}
+	return l.client.ChangeOwnPassword(ctx, oldPass, newPass)
+}
+
+// RegisterTOTP enrolls TOTP via `authelia storage user totp generate` or the
+// self-service portal API and returns the one-time otpauth:// URI.
+func (l *LiveBackend) RegisterTOTP(ctx context.Context, username string) (string, error) {
+	if l.configPath != "" && l.cli != nil && l.cli.Available() && username != "" {
+		return l.cli.TOTPGenerate(ctx, l.configPath, username)
+	}
+	if l.client != nil {
+		return l.client.StartTOTPRegister(ctx)
+	}
+	return "", errors.New("configure live server url or authelia CLI with config_path to register TOTP")
+}
+
+// SelectDuoDevice sets the preferred Duo Push device via the self-service API.
+func (l *LiveBackend) SelectDuoDevice(ctx context.Context, device string) error {
+	if l.client == nil {
+		return errors.New("live server url is required to select a Duo device")
+	}
+	return l.client.SetDuoDevice(ctx, device)
+}
+
+// SignOutAllOwnSessions revokes all active sessions for the signed-in user.
+func (l *LiveBackend) SignOutAllOwnSessions(ctx context.Context) error {
+	if l.client == nil {
+		return errors.New("live server url is required to sign out all sessions")
+	}
+	return l.client.LogoutOwnSessions(ctx)
+}
 
 // ValidateConfig combines structural validation with `authelia config validate`
 // when the CLI binary is available.

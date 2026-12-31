@@ -94,6 +94,22 @@ type LogoutDoneMsg struct {
 	Gen uint64
 }
 
+// TOTPEnrolledMsg delivers a newly generated otpauth:// URI to display once.
+type TOTPEnrolledMsg struct {
+	Gen      uint64
+	Username string
+	URI      string
+	Err      error
+}
+
+// RecoveryCodesGeneratedMsg delivers newly generated recovery codes to display once.
+type RecoveryCodesGeneratedMsg struct {
+	Gen      uint64
+	Username string
+	Codes    []string
+	Err      error
+}
+
 type themeSavedMsg struct {
 	Name string
 	Err  error

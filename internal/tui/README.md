@@ -34,7 +34,7 @@ flowchart TD
 | `commands.go` | Single-source-of-truth `actionSpec` registry (footer chips, context menu, command palette, hotkeys) |
 | `overlay.go` | Single-active-overlay coordinator (`overlayKind`), chained-modal safe callback capture, dirty-form discard confirm |
 | `actions.go` | Clickable footer shortcut bar (`footer.action.<id>`) |
-| `crud_*.go` | Focused per-domain async CRUD handlers (`auth` w/ 2FA, chained password reset, elevation & logout, `users` w/ password & reset, `groups`, `rules` w/ subject & method pickers, `oidc` w/ secret rotation & scope/grant pickers, `security`, `config`) |
+| `crud_*.go` | Focused per-domain async CRUD handlers (`auth` w/ 2FA, chained password reset, elevation & logout, `users` w/ password & reset, `groups`, `rules` w/ subject & method pickers, `oidc` w/ secret rotation & scope/grant pickers, `security` w/ self-service password, one-time TOTP/recovery modals, Duo device & sign-out-all, `config`) |
 | `demo.go` | Realistic built-in Authelia sample dataset |
 | `keys.go` | `bubbles/v2/help.KeyMap` bindings |
 | `messages.go` | Typed `tea.Msg` contracts tagged with `sessionGen` |

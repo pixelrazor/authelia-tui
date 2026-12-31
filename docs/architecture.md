@@ -21,8 +21,8 @@ internal/
 Authelia exposes multiple complementary control surfaces rather than a single API:
 
 1. **YAML Config Files** (`configuration.yml`, `users_database.yml`) — atomic `0600` [`UsersFileStore`](../internal/authelia/usersfile.go) and comment-preserving `yaml.Node` [`ConfigFileStore`](../internal/authelia/configwrite.go).
-2. **`authelia` CLI** — injectable [`CLIRunner`](../internal/authelia/cli.go) for `config validate` and `access-control check-policy` (gracefully falls back to built-in evaluator when `authelia` is absent).
-3. **HTTP Portal API** — stdlib `net/http` client with cookie jar, `authelia_csrf` extraction / `X-CSRF-Token` forwarding, bounded `io.LimitReader` reads, 1FA/2FA (TOTP, recovery code, Duo), two-step password reset, user/admin elevation gates, and opaque session export/restore.
+2. **`authelia` CLI** — injectable [`CLIRunner`](../internal/authelia/cli.go) and [`cli_storage.go`](../internal/authelia/cli_storage.go) for `config validate`, `access-control check-policy`, `storage user totp/webauthn`, `storage bans`, and `storage schema-info` (gracefully falls back when `authelia` is absent).
+3. **HTTP Portal API** — stdlib `net/http` client with cookie jar, `authelia_csrf` extraction / `X-CSRF-Token` forwarding, bounded `io.LimitReader` reads, 1FA/2FA (TOTP, recovery code, Duo), two-step password reset, user/admin elevation gates, self-service account/MFA/WebAuthn/recovery/external-link/session endpoints, and opaque session export/restore.
 4. **Admin HTTP API (`v4.40+`)** — optional segregated `admin_url` listener supporting `/api/admin/*` user, group, and elevated session endpoints.
 
 ## Uniform `Backend` & `sessionGen` Guard
