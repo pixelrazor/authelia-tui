@@ -120,6 +120,19 @@ func workspaceActionSpecs() []actionSpec {
 			},
 		},
 		{
+			ID: "user.password", Key: "p", FooterLabel: "password", MenuLabel: "Set Password...", PaletteTitle: "Set Selected User Password",
+			MenuGroup: 0, InContext: true, InPalette: true,
+			Available: isAdminTab(TabUsers),
+			InFooter:  isAdminTab(TabUsers),
+			Run:       func(m *App) tea.Cmd { return m.openSetUserPasswordForm() },
+		},
+		{
+			ID: "user.reset", Key: "R", MenuLabel: "Send Password Reset", PaletteTitle: "Send Password Reset Email",
+			MenuGroup: 1, InContext: true, InPalette: true,
+			Available: isAdminTab(TabUsers),
+			Run:       func(m *App) tea.Cmd { return m.openSendPasswordResetConfirm() },
+		},
+		{
 			ID: "user.logout", Key: "o", MenuLabel: "Force Sign-Out Sessions", PaletteTitle: "Force Sign-Out Selected User",
 			MenuGroup: 1, InContext: true, InPalette: true, Destructive: true,
 			Available: isAdminTab(TabUsers),

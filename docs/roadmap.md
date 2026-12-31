@@ -16,7 +16,7 @@ Changes are delivered in small, focused PRs so every step stays easy to review.
   - `internal/theme` (16 semantic tokens, 6 presets, `auto` light/dark, custom JSON loader, Lip Gloss v2 styles)
   - `internal/tui` (`app.go`, uniform `Backend` + mutex-guarded `DemoBackend` + `LiveBackend`, `actionSpec` registry, `overlay.go` with dirty-form discard guard, `layout/` hit-zones, all 9 reusable kb+mouse components, `directory` + `login` + 6 domain adapters, zero-PTY tests)
   - Full documentation suite, SVG logo, `.goreleaser.yaml`, GitHub Actions (`ci.yml`, `release.yml`, `demo-gif.yml`), and `docs/demo.tape`
-- [ ] **PR #2 — Users & Groups CRUD (`users_database.yml` + Admin API + Password Hashing)**
+- [x] **PR #2 — Users & Groups CRUD (`users_database.yml` + Admin API + Password Hashing)**
   - Atomic YAML write-back for `users_database.yml`, Argon2id/bcrypt password hashing (never storing/logging plaintext passwords), password reset trigger, force sign-out user sessions, bidirectional group sync
 - [ ] **PR #3 — Access Control Rules CRUD & Policy Checker**
   - Ordered rule create/edit/delete/reorder with atomic `configuration.yml` write-back, subject/method pickers, and `authelia access-control check-policy` CLI integration
@@ -35,9 +35,9 @@ Changes are delivered in small, focused PRs so every step stays easy to review.
 | Feature | Demo Mode | Live Mode |
 | --- | :---: | :---: |
 | Segregated admin listener (`admin_url` / separate port or host) | ✅ | PR #5 |
-| Users CRUD + disable/enable + user-field metadata | ✅ | PR #2 |
-| Groups CRUD + bidirectional membership sync | ✅ | PR #2 |
-| Set user password / send password reset / force logout | ✅ (logout) | PR #2 |
+| Users CRUD + disable/enable + user-field metadata | ✅ | ✅ |
+| Groups CRUD + bidirectional membership sync | ✅ | ✅ |
+| Set user password / send password reset / force logout | ✅ | ✅ |
 | Access Control Rules CRUD + reorder + Check Policy | ✅ | PR #3 |
 | OIDC 1.0 Clients CRUD + PKCE / consent / secret hashing | ✅ | PR #4 |
 | All-user Session Management (list & revoke) | ✅ | PR #6 |

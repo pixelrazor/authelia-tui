@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -156,6 +157,60 @@ func (m *App) logoutSelectedUser() tea.Cmd {
 		return func() tea.Msg {
 			err := b.RevokeUserSessions(context.Background(), target)
 			return MutationResultMsg{Gen: gen, Summary: "Revoked sessions for " + target, Err: err}
+		}
+	})
+	return nil
+}
+
+func (m *App) openSetUserPasswordForm() tea.Cmd {
+	u, ok := m.selectedUser()
+	if !ok {
+		return nil
+	}
+	target := u.Username
+	fields := []form.FieldSpec{
+		{Key: "username", Label: "Username", Value: target, ReadOnly: true},
+		{Key: "password", Label: "New Password", Placeholder: "min 8 chars (hidden)", Required: true, Password: true},
+		{Key: "confirm", Label: "Confirm Password", Placeholder: "repeat password", Required: true, Password: true},
+		{Key: "scheme", Label: "Hash Scheme", Value: "argon2id", Options: []string{"argon2id", "bcrypt"}},
+	}
+	cmd := m.openForm("user.password", "Set Password: "+target, "Set Password", fields, func(a *App, vals map[string]string) tea.Cmd {
+		gen := a.sessionGen
+		b := a.backend
+		pw := vals["password"]
+		scheme := vals["scheme"]
+		return func() tea.Msg {
+			err := b.SetUserPassword(context.Background(), target, pw, scheme)
+			return MutationResultMsg{Gen: gen, Summary: "Updated password for " + target + " (" + scheme + ")", Err: err, Select: target}
+		}
+	})
+	m.form.SetFormValidator(func(vals map[string]string) error {
+		if len(vals["password"]) < 8 {
+			return errors.New("password must be at least 8 characters")
+		}
+		if vals["password"] != vals["confirm"] {
+			return errors.New("passwords do not match")
+		}
+		return nil
+	})
+	return cmd
+}
+
+func (m *App) openSendPasswordResetConfirm() tea.Cmd {
+	u, ok := m.selectedUser()
+	if !ok {
+		return nil
+	}
+	target := u.Username
+	m.openConfirm("user.reset", "Send password reset to "+target+"?", "Trigger a password reset email via Authelia.", func(a *App, confirmed bool) tea.Cmd {
+		if !confirmed {
+			return nil
+		}
+		gen := a.sessionGen
+		b := a.backend
+		return func() tea.Msg {
+			err := b.SendPasswordReset(context.Background(), target)
+			return MutationResultMsg{Gen: gen, Summary: "Sent password reset for " + target, Err: err, Select: target}
 		}
 	})
 	return nil
