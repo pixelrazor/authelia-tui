@@ -26,8 +26,8 @@ Changes are delivered in small, focused PRs so every step stays easy to review.
   - Live HTTP login + CSRF/cookie session persistence, 2FA (TOTP / Recovery Code / Duo), forced password change, two-step email password reset, user & admin elevation modals, segregated `admin_url` support, `/api/health` + `/api/health/verbose`
 - [x] **PR #6 — Self-Service User Dashboard & Security / MFA / Sessions / Bans**
   - Non-admin 3-tab Self-Service mode (`Account`, `2FA & Devices`, `Sessions`), password change, TOTP enroll/delete, WebAuthn list/rename/revoke, Recovery Codes regenerate with one-time display, Duo device selection, External Identity links, regulation bans & `authelia storage` CLI adapter
-- [ ] **PR #7 — Power-User Polish & Automated Demo GIF Verification**
-  - Multi-profile switching UX, verified `docs/assets/demo.gif` rendering via VHS action, and release cut
+- [x] **PR #7 — Power-User Polish & Automated Demo GIF Verification**
+  - Multi-profile save/switch/delete UX via Command Palette (atomic field-scoped updates, `sessionGen` retargeting), polished `docs/demo.tape` storyboard, and synced docs
 
 ## Authelia Web UI & Official Roadmap Parity Tracker
 

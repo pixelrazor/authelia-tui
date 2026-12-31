@@ -337,3 +337,41 @@ func SaveTokenStorage(path string, fallback Config, tokenStorage string, keyring
 		return nil
 	})
 }
+
+// SaveProfile adds or updates a named [Profile] via [Update] without
+// persisting transient CLI or environment overrides.
+func SaveProfile(path string, fallback Config, name string, prof Profile) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("profile name must not be empty")
+	}
+	return Update(path, fallback, func(cfg *Config) error {
+		if cfg.Profiles == nil {
+			cfg.Profiles = make(map[string]Profile)
+		}
+		cfg.Profiles[name] = prof
+		return nil
+	})
+}
+
+// DeleteProfile removes a named [Profile] via [Update], clearing
+// [Config.ActiveProfile] if it references the deleted profile.
+func DeleteProfile(path string, fallback Config, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("profile name must not be empty")
+	}
+	return Update(path, fallback, func(cfg *Config) error {
+		if cfg.Profiles == nil {
+			return fmt.Errorf("unknown profile %q", name)
+		}
+		if _, ok := cfg.Profiles[name]; !ok {
+			return fmt.Errorf("unknown profile %q", name)
+		}
+		delete(cfg.Profiles, name)
+		if cfg.ActiveProfile == name {
+			cfg.ActiveProfile = ""
+		}
+		return nil
+	})
+}
