@@ -2,12 +2,14 @@ package tui
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/pixelrazor/authelia-tui/internal/authelia"
 	"github.com/pixelrazor/authelia-tui/internal/tui/components/form"
+	"github.com/pixelrazor/authelia-tui/internal/tui/components/multiselect"
 )
 
 func (m App) selectedRule() (authelia.AccessRule, bool) {
@@ -154,4 +156,68 @@ func defaultStr(s, fallback string) string {
 		return fallback
 	}
 	return s
+}
+
+func (m *App) openRuleSubjectsMulti() tea.Cmd {
+	r, ok := m.selectedRule()
+	if !ok {
+		return nil
+	}
+	var opts []multiselect.Option
+	for _, g := range m.snap.Groups {
+		subj := "group:" + g.Name
+		opts = append(opts, multiselect.Option{
+			ID:       subj,
+			Label:    subj,
+			Detail:   "group",
+			Selected: slices.Contains(r.Subjects, subj),
+		})
+	}
+	for _, u := range m.snap.Users {
+		subj := "user:" + u.Username
+		opts = append(opts, multiselect.Option{
+			ID:       subj,
+			Label:    subj,
+			Detail:   u.DisplayName,
+			Selected: slices.Contains(r.Subjects, subj),
+		})
+	}
+	ruleCopy := r
+	m.openMulti("rule.subjects", "Subjects for "+r.ID, "Space to toggle, Enter to update rule", opts, func(a *App, res multiselect.SubmitMsg) tea.Cmd {
+		gen := a.sessionGen
+		b := a.backend
+		ruleCopy.Subjects = slices.Clone(res.Selected)
+		return func() tea.Msg {
+			err := b.UpdateRule(context.Background(), ruleCopy)
+			return MutationResultMsg{Gen: gen, Summary: "Updated subjects for " + ruleCopy.ID, Err: err, Select: ruleCopy.ID}
+		}
+	})
+	return nil
+}
+
+func (m *App) openRuleMethodsMulti() tea.Cmd {
+	r, ok := m.selectedRule()
+	if !ok {
+		return nil
+	}
+	methods := []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+	opts := make([]multiselect.Option, 0, len(methods))
+	for _, meth := range methods {
+		opts = append(opts, multiselect.Option{
+			ID:       meth,
+			Label:    meth,
+			Selected: slices.Contains(r.Methods, meth),
+		})
+	}
+	ruleCopy := r
+	m.openMulti("rule.methods", "HTTP Methods for "+r.ID, "Leave empty to match all methods", opts, func(a *App, res multiselect.SubmitMsg) tea.Cmd {
+		gen := a.sessionGen
+		b := a.backend
+		ruleCopy.Methods = slices.Clone(res.Selected)
+		return func() tea.Msg {
+			err := b.UpdateRule(context.Background(), ruleCopy)
+			return MutationResultMsg{Gen: gen, Summary: "Updated methods for " + ruleCopy.ID, Err: err, Select: ruleCopy.ID}
+		}
+	})
+	return nil
 }

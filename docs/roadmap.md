@@ -18,7 +18,7 @@ Changes are delivered in small, focused PRs so every step stays easy to review.
   - Full documentation suite, SVG logo, `.goreleaser.yaml`, GitHub Actions (`ci.yml`, `release.yml`, `demo-gif.yml`), and `docs/demo.tape`
 - [x] **PR #2 — Users & Groups CRUD (`users_database.yml` + Admin API + Password Hashing)**
   - Atomic YAML write-back for `users_database.yml`, Argon2id/bcrypt password hashing (never storing/logging plaintext passwords), password reset trigger, force sign-out user sessions, bidirectional group sync
-- [ ] **PR #3 — Access Control Rules CRUD & Policy Checker**
+- [x] **PR #3 — Access Control Rules CRUD & Policy Checker**
   - Ordered rule create/edit/delete/reorder with atomic `configuration.yml` write-back, subject/method pickers, and `authelia access-control check-policy` CLI integration
 - [ ] **PR #4 — OIDC Clients CRUD & Secret Generator**
   - Client create/edit/delete, scopes/grants/redirect URIs, PKCE & consent policy controls, and one-time hashed client secret generation
@@ -38,7 +38,7 @@ Changes are delivered in small, focused PRs so every step stays easy to review.
 | Users CRUD + disable/enable + user-field metadata | ✅ | ✅ |
 | Groups CRUD + bidirectional membership sync | ✅ | ✅ |
 | Set user password / send password reset / force logout | ✅ | ✅ |
-| Access Control Rules CRUD + reorder + Check Policy | ✅ | PR #3 |
+| Access Control Rules CRUD + reorder + Check Policy | ✅ | ✅ |
 | OIDC 1.0 Clients CRUD + PKCE / consent / secret hashing | ✅ | PR #4 |
 | All-user Session Management (list & revoke) | ✅ | PR #6 |
 | Regulation Bans (user & IP list/add/revoke) | ✅ | PR #6 |

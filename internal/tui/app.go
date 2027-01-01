@@ -207,7 +207,9 @@ func New(opts Options) App {
 		if opts.Config.URL != "" {
 			client, _ = authelia.NewClient(opts.Config.URL, opts.Config.AdminURL)
 		}
-		b = NewLiveBackend(client, opts.Config.ConfigPath, opts.Config.UsersFile)
+		lb := NewLiveBackend(client, opts.Config.ConfigPath, opts.Config.UsersFile)
+		lb.SetCLI(opts.Config.AutheliaBin)
+		b = lb
 		if opts.Config.ConfigPath != "" || opts.Config.UsersFile != "" {
 			mode = modeWorkspace
 		}
