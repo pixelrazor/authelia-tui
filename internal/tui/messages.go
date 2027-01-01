@@ -1,0 +1,73 @@
+package tui
+
+import (
+	"github.com/pixelrazor/authelia-tui/internal/authelia"
+	"github.com/pixelrazor/authelia-tui/internal/session"
+)
+
+// SnapshotLoadedMsg delivers a fresh [authelia.Snapshot] tagged with sessionGen.
+type SnapshotLoadedMsg struct {
+	Gen      uint64
+	Snapshot authelia.Snapshot
+	Err      error
+}
+
+// MutationResultMsg reports completion of an async backend mutation.
+type MutationResultMsg struct {
+	Gen     uint64
+	Summary string
+	Err     error
+	Select  string
+}
+
+// PolicyCheckDoneMsg delivers the outcome of an access-control simulation.
+type PolicyCheckDoneMsg struct {
+	Gen    uint64
+	Result authelia.PolicyCheckResult
+	Err    error
+}
+
+// ConfigValidatedMsg reports configuration validation findings.
+type ConfigValidatedMsg struct {
+	Gen    uint64
+	Issues []authelia.ValidationIssue
+	Err    error
+}
+
+// HealthCheckedMsg delivers refreshed health probe results.
+type HealthCheckedMsg struct {
+	Gen    uint64
+	Health authelia.HealthStatus
+	Err    error
+}
+
+// KeyringProbeResultMsg reports startup OS keyring probe availability.
+type KeyringProbeResultMsg struct {
+	Store     session.Store
+	KeyringOK bool
+	Hint      string
+}
+
+// ConnectResultMsg reports completion of a live portal connection attempt.
+type ConnectResultMsg struct {
+	Gen      uint64
+	URL      string
+	Username string
+	Backend  Backend
+	Err      error
+}
+
+// LogoutDoneMsg signals completion of signing out.
+type LogoutDoneMsg struct {
+	Gen uint64
+}
+
+type themeSavedMsg struct {
+	Name string
+	Err  error
+}
+
+type storageSavedMsg struct {
+	Policy session.Policy
+	Err    error
+}

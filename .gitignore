@@ -1,0 +1,6 @@
+bin/
+*.out
+coverage.txt
+.DS_Store
+*.test
+/authelia-tui

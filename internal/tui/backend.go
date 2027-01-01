@@ -1,0 +1,712 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pixelrazor/authelia-tui/internal/authelia"
+)
+
+// Backend defines the uniform async contract implemented by both
+// [DemoBackend] and [LiveBackend] so CRUD handlers never branch on demo mode.
+type Backend interface {
+	Snapshot(ctx context.Context) (authelia.Snapshot, error)
+
+	CreateUser(ctx context.Context, user authelia.User) error
+	UpdateUser(ctx context.Context, user authelia.User) error
+	DeleteUser(ctx context.Context, username string) error
+	SetUserGroups(ctx context.Context, username string, groups []string) error
+
+	CreateGroup(ctx context.Context, group authelia.Group) error
+	DeleteGroup(ctx context.Context, name string) error
+	SetGroupMembers(ctx context.Context, name string, members []string) error
+
+	CreateRule(ctx context.Context, rule authelia.AccessRule) error
+	UpdateRule(ctx context.Context, rule authelia.AccessRule) error
+	DeleteRule(ctx context.Context, id string) error
+	MoveRule(ctx context.Context, id string, delta int) error
+	CheckPolicy(ctx context.Context, req authelia.PolicyCheckRequest) (authelia.PolicyCheckResult, error)
+
+	CreateOIDCClient(ctx context.Context, client authelia.OIDCClient) error
+	UpdateOIDCClient(ctx context.Context, client authelia.OIDCClient) error
+	DeleteOIDCClient(ctx context.Context, clientID string) error
+
+	RevokeSession(ctx context.Context, id string) error
+	RevokeUserSessions(ctx context.Context, username string) error
+	DeleteTOTP(ctx context.Context, username string) error
+	RenameWebAuthn(ctx context.Context, id, description string) error
+	DeleteWebAuthn(ctx context.Context, id string) error
+	RegenerateRecoveryCodes(ctx context.Context, username string) (authelia.RecoveryCodesStatus, error)
+	AddBan(ctx context.Context, ban authelia.RegulationBan) error
+	RevokeBan(ctx context.Context, id string) error
+	UnlinkExternalIdentity(ctx context.Context, id string) error
+	UpdateSelfProfile(ctx context.Context, preferred2FA, locale string) error
+
+	ValidateConfig(ctx context.Context) ([]authelia.ValidationIssue, error)
+	CheckHealth(ctx context.Context) (authelia.HealthStatus, error)
+}
+
+// DemoBackend is a thread-safe, mutex-guarded in-memory [Backend] seeded with
+// [demoSnapshot] for zero-setup exploration and deterministic unit testing.
+type DemoBackend struct {
+	mu      sync.RWMutex
+	snap    authelia.Snapshot
+	nextSeq int
+}
+
+// NewDemoBackend returns a new [DemoBackend] loaded with realistic demo data.
+func NewDemoBackend() *DemoBackend {
+	return &DemoBackend{
+		snap:    demoSnapshot(),
+		nextSeq: 100,
+	}
+}
+
+func cloneSnapshot(s authelia.Snapshot) authelia.Snapshot {
+	out := s
+	out.Users = make([]authelia.User, len(s.Users))
+	for i, u := range s.Users {
+		u.Groups = slices.Clone(u.Groups)
+		out.Users[i] = u
+	}
+	out.Groups = make([]authelia.Group, len(s.Groups))
+	for i, g := range s.Groups {
+		g.Members = slices.Clone(g.Members)
+		out.Groups[i] = g
+	}
+	out.Rules = make([]authelia.AccessRule, len(s.Rules))
+	for i, r := range s.Rules {
+		r.Domains = slices.Clone(r.Domains)
+		r.Subjects = slices.Clone(r.Subjects)
+		r.Networks = slices.Clone(r.Networks)
+		r.Resources = slices.Clone(r.Resources)
+		r.Methods = slices.Clone(r.Methods)
+		r.Query = slices.Clone(r.Query)
+		out.Rules[i] = r
+	}
+	out.OIDCClients = make([]authelia.OIDCClient, len(s.OIDCClients))
+	for i, c := range s.OIDCClients {
+		c.RedirectURIs = slices.Clone(c.RedirectURIs)
+		c.Scopes = slices.Clone(c.Scopes)
+		c.GrantTypes = slices.Clone(c.GrantTypes)
+		out.OIDCClients[i] = c
+	}
+	out.Sessions = slices.Clone(s.Sessions)
+	out.TOTPConfigs = slices.Clone(s.TOTPConfigs)
+	out.WebAuthn = slices.Clone(s.WebAuthn)
+	out.RecoveryCodes = slices.Clone(s.RecoveryCodes)
+	out.ExternalLinks = slices.Clone(s.ExternalLinks)
+	out.RegulationBans = slices.Clone(s.RegulationBans)
+	out.ConfigSections = make([]authelia.ConfigSection, len(s.ConfigSections))
+	for i, sec := range s.ConfigSections {
+		sec.Fields = slices.Clone(sec.Fields)
+		out.ConfigSections[i] = sec
+	}
+	out.Health.Providers = slices.Clone(s.Health.Providers)
+	out.LastValidation = slices.Clone(s.LastValidation)
+	return out
+}
+
+// Snapshot returns a deep copy of the current in-memory state.
+func (d *DemoBackend) Snapshot(_ context.Context) (authelia.Snapshot, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return cloneSnapshot(d.snap), nil
+}
+
+// CreateUser adds a user to the in-memory store.
+func (d *DemoBackend) CreateUser(_ context.Context, user authelia.User) error {
+	if err := authelia.ValidateUsername(user.Username); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, existing := range d.snap.Users {
+		if existing.Username == user.Username {
+			return fmt.Errorf("user %q already exists", user.Username)
+		}
+	}
+	user.Groups = slices.Clone(user.Groups)
+	d.snap.Users = append(d.snap.Users, user)
+	d.syncGroupMembersFromUserLocked(user.Username, user.Groups)
+	return nil
+}
+
+// UpdateUser replaces mutable fields of an existing user.
+func (d *DemoBackend) UpdateUser(_ context.Context, user authelia.User) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i, existing := range d.snap.Users {
+		if existing.Username == user.Username {
+			existing.DisplayName = user.DisplayName
+			existing.Email = user.Email
+			existing.Disabled = user.Disabled
+			if user.Preferred2FA != "" {
+				existing.Preferred2FA = user.Preferred2FA
+			}
+			if user.Locale != "" {
+				existing.Locale = user.Locale
+			}
+			d.snap.Users[i] = existing
+			return nil
+		}
+	}
+	return fmt.Errorf("user %q not found", user.Username)
+}
+
+// DeleteUser removes a user and scrubs references from groups and sessions.
+func (d *DemoBackend) DeleteUser(_ context.Context, username string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.Users, func(u authelia.User) bool { return u.Username == username })
+	if idx < 0 {
+		return fmt.Errorf("user %q not found", username)
+	}
+	d.snap.Users = slices.Delete(d.snap.Users, idx, idx+1)
+	d.syncGroupMembersFromUserLocked(username, nil)
+	d.snap.Sessions = slices.DeleteFunc(d.snap.Sessions, func(s authelia.SessionRecord) bool { return s.Username == username })
+	return nil
+}
+
+// SetUserGroups replaces a user's group memberships and updates [Group.Members].
+func (d *DemoBackend) SetUserGroups(_ context.Context, username string, groups []string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.Users, func(u authelia.User) bool { return u.Username == username })
+	if idx < 0 {
+		return fmt.Errorf("user %q not found", username)
+	}
+	clean := dedupeSorted(groups)
+	d.snap.Users[idx].Groups = clean
+	d.syncGroupMembersFromUserLocked(username, clean)
+	return nil
+}
+
+func (d *DemoBackend) syncGroupMembersFromUserLocked(username string, groups []string) {
+	want := make(map[string]bool, len(groups))
+	for _, g := range groups {
+		want[g] = true
+	}
+	for i := range d.snap.Groups {
+		g := &d.snap.Groups[i]
+		has := slices.Contains(g.Members, username)
+		if want[g.Name] && !has {
+			g.Members = append(g.Members, username)
+			slices.Sort(g.Members)
+		} else if !want[g.Name] && has {
+			g.Members = slices.DeleteFunc(g.Members, func(m string) bool { return m == username })
+		}
+	}
+}
+
+// CreateGroup adds a new group.
+func (d *DemoBackend) CreateGroup(_ context.Context, group authelia.Group) error {
+	if err := authelia.ValidateGroupName(group.Name); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, g := range d.snap.Groups {
+		if g.Name == group.Name {
+			return fmt.Errorf("group %q already exists", group.Name)
+		}
+	}
+	group.Members = dedupeSorted(group.Members)
+	d.snap.Groups = append(d.snap.Groups, group)
+	return nil
+}
+
+// DeleteGroup removes a non-builtin group and strips it from users.
+func (d *DemoBackend) DeleteGroup(_ context.Context, name string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.Groups, func(g authelia.Group) bool { return g.Name == name })
+	if idx < 0 {
+		return fmt.Errorf("group %q not found", name)
+	}
+	if d.snap.Groups[idx].Builtin {
+		return fmt.Errorf("cannot delete built-in group %q", name)
+	}
+	d.snap.Groups = slices.Delete(d.snap.Groups, idx, idx+1)
+	for i := range d.snap.Users {
+		d.snap.Users[i].Groups = slices.DeleteFunc(d.snap.Users[i].Groups, func(g string) bool { return g == name })
+	}
+	return nil
+}
+
+// SetGroupMembers updates a group's member list and keeps [User.Groups] synced.
+func (d *DemoBackend) SetGroupMembers(_ context.Context, name string, members []string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.Groups, func(g authelia.Group) bool { return g.Name == name })
+	if idx < 0 {
+		return fmt.Errorf("group %q not found", name)
+	}
+	clean := dedupeSorted(members)
+	d.snap.Groups[idx].Members = clean
+	want := make(map[string]bool, len(clean))
+	for _, u := range clean {
+		want[u] = true
+	}
+	for i := range d.snap.Users {
+		u := &d.snap.Users[i]
+		has := slices.Contains(u.Groups, name)
+		if want[u.Username] && !has {
+			u.Groups = append(u.Groups, name)
+			slices.Sort(u.Groups)
+		} else if !want[u.Username] && has {
+			u.Groups = slices.DeleteFunc(u.Groups, func(g string) bool { return g == name })
+		}
+	}
+	return nil
+}
+
+// CreateRule appends a validated access control rule.
+func (d *DemoBackend) CreateRule(_ context.Context, rule authelia.AccessRule) error {
+	if err := authelia.ValidateAccessRule(rule); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if rule.ID == "" {
+		d.nextSeq++
+		rule.ID = fmt.Sprintf("rule-%d", d.nextSeq)
+	}
+	d.snap.Rules = append(d.snap.Rules, rule)
+	return nil
+}
+
+// UpdateRule updates an existing access control rule in place.
+func (d *DemoBackend) UpdateRule(_ context.Context, rule authelia.AccessRule) error {
+	if err := authelia.ValidateAccessRule(rule); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.Rules, func(r authelia.AccessRule) bool { return r.ID == rule.ID })
+	if idx < 0 {
+		return fmt.Errorf("rule %q not found", rule.ID)
+	}
+	d.snap.Rules[idx] = rule
+	return nil
+}
+
+// DeleteRule removes an access control rule by ID.
+func (d *DemoBackend) DeleteRule(_ context.Context, id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.Rules, func(r authelia.AccessRule) bool { return r.ID == id })
+	if idx < 0 {
+		return fmt.Errorf("rule %q not found", id)
+	}
+	d.snap.Rules = slices.Delete(d.snap.Rules, idx, idx+1)
+	return nil
+}
+
+// MoveRule reorders a rule up (delta < 0) or down (delta > 0).
+func (d *DemoBackend) MoveRule(_ context.Context, id string, delta int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.Rules, func(r authelia.AccessRule) bool { return r.ID == id })
+	if idx < 0 {
+		return fmt.Errorf("rule %q not found", id)
+	}
+	target := idx + delta
+	if target < 0 || target >= len(d.snap.Rules) {
+		return nil
+	}
+	d.snap.Rules[idx], d.snap.Rules[target] = d.snap.Rules[target], d.snap.Rules[idx]
+	return nil
+}
+
+// CheckPolicy evaluates req against the current rule set.
+func (d *DemoBackend) CheckPolicy(_ context.Context, req authelia.PolicyCheckRequest) (authelia.PolicyCheckResult, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if len(req.Groups) == 0 && req.Username != "" {
+		for _, u := range d.snap.Users {
+			if u.Username == req.Username {
+				req.Groups = slices.Clone(u.Groups)
+				break
+			}
+		}
+	}
+	return authelia.EvaluatePolicy(d.snap.Server.DefaultPolicy, d.snap.Rules, req), nil
+}
+
+// CreateOIDCClient registers a validated OIDC client.
+func (d *DemoBackend) CreateOIDCClient(_ context.Context, client authelia.OIDCClient) error {
+	if err := authelia.ValidateOIDCClient(client); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, existing := range d.snap.OIDCClients {
+		if existing.ClientID == client.ClientID {
+			return fmt.Errorf("oidc client %q already exists", client.ClientID)
+		}
+	}
+	d.snap.OIDCClients = append(d.snap.OIDCClients, client)
+	return nil
+}
+
+// UpdateOIDCClient modifies an existing OIDC client.
+func (d *DemoBackend) UpdateOIDCClient(_ context.Context, client authelia.OIDCClient) error {
+	if err := authelia.ValidateOIDCClient(client); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.OIDCClients, func(c authelia.OIDCClient) bool { return c.ClientID == client.ClientID })
+	if idx < 0 {
+		return fmt.Errorf("oidc client %q not found", client.ClientID)
+	}
+	d.snap.OIDCClients[idx] = client
+	return nil
+}
+
+// DeleteOIDCClient removes an OIDC client by ID.
+func (d *DemoBackend) DeleteOIDCClient(_ context.Context, clientID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.OIDCClients, func(c authelia.OIDCClient) bool { return c.ClientID == clientID })
+	if idx < 0 {
+		return fmt.Errorf("oidc client %q not found", clientID)
+	}
+	d.snap.OIDCClients = slices.Delete(d.snap.OIDCClients, idx, idx+1)
+	return nil
+}
+
+// RevokeSession removes an active session record.
+func (d *DemoBackend) RevokeSession(_ context.Context, id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.snap.Sessions = slices.DeleteFunc(d.snap.Sessions, func(s authelia.SessionRecord) bool { return s.ID == id })
+	return nil
+}
+
+// RevokeUserSessions logs out all sessions belonging to username.
+func (d *DemoBackend) RevokeUserSessions(_ context.Context, username string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.snap.Sessions = slices.DeleteFunc(d.snap.Sessions, func(s authelia.SessionRecord) bool { return s.Username == username })
+	return nil
+}
+
+// DeleteTOTP removes a user's TOTP registration.
+func (d *DemoBackend) DeleteTOTP(_ context.Context, username string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.snap.TOTPConfigs = slices.DeleteFunc(d.snap.TOTPConfigs, func(t authelia.TOTPConfig) bool { return t.Username == username })
+	for i := range d.snap.Users {
+		if d.snap.Users[i].Username == username {
+			d.snap.Users[i].HasTOTP = false
+		}
+	}
+	return nil
+}
+
+// RenameWebAuthn updates a security key's description.
+func (d *DemoBackend) RenameWebAuthn(_ context.Context, id, description string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i := range d.snap.WebAuthn {
+		if d.snap.WebAuthn[i].ID == id {
+			d.snap.WebAuthn[i].Description = strings.TrimSpace(description)
+			return nil
+		}
+	}
+	return fmt.Errorf("webauthn credential %q not found", id)
+}
+
+// DeleteWebAuthn revokes a security key or passkey.
+func (d *DemoBackend) DeleteWebAuthn(_ context.Context, id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var owner string
+	d.snap.WebAuthn = slices.DeleteFunc(d.snap.WebAuthn, func(w authelia.WebAuthnCredential) bool {
+		if w.ID == id {
+			owner = w.Username
+			return true
+		}
+		return false
+	})
+	if owner != "" {
+		for i := range d.snap.Users {
+			if d.snap.Users[i].Username == owner && d.snap.Users[i].WebAuthnCount > 0 {
+				d.snap.Users[i].WebAuthnCount--
+			}
+		}
+	}
+	return nil
+}
+
+// RegenerateRecoveryCodes resets recovery code inventory to 8 fresh codes.
+func (d *DemoBackend) RegenerateRecoveryCodes(_ context.Context, username string) (authelia.RecoveryCodesStatus, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	status := authelia.RecoveryCodesStatus{
+		Username:    username,
+		Total:       8,
+		Remaining:   8,
+		GeneratedAt: time.Now().UTC(),
+	}
+	idx := slices.IndexFunc(d.snap.RecoveryCodes, func(r authelia.RecoveryCodesStatus) bool { return r.Username == username })
+	if idx >= 0 {
+		d.snap.RecoveryCodes[idx] = status
+	} else {
+		d.snap.RecoveryCodes = append(d.snap.RecoveryCodes, status)
+	}
+	return status, nil
+}
+
+// AddBan records a manual regulation ban.
+func (d *DemoBackend) AddBan(_ context.Context, ban authelia.RegulationBan) error {
+	if strings.TrimSpace(ban.Target) == "" {
+		return errors.New("ban target must not be empty")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.nextSeq++
+	ban.ID = fmt.Sprintf("ban-%d", d.nextSeq)
+	ban.CreatedAt = time.Now().UTC()
+	if ban.Source == "" {
+		ban.Source = "admin"
+	}
+	d.snap.RegulationBans = append(d.snap.RegulationBans, ban)
+	return nil
+}
+
+// RevokeBan deletes a regulation ban by ID.
+func (d *DemoBackend) RevokeBan(_ context.Context, id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.snap.RegulationBans = slices.DeleteFunc(d.snap.RegulationBans, func(b authelia.RegulationBan) bool { return b.ID == id })
+	return nil
+}
+
+// UnlinkExternalIdentity removes an external OIDC link by ID.
+func (d *DemoBackend) UnlinkExternalIdentity(_ context.Context, id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.snap.ExternalLinks = slices.DeleteFunc(d.snap.ExternalLinks, func(l authelia.ExternalIdentityLink) bool { return l.ID == id })
+	return nil
+}
+
+// UpdateSelfProfile updates preferred 2FA method and locale for the active user.
+func (d *DemoBackend) UpdateSelfProfile(_ context.Context, preferred2FA, locale string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if preferred2FA != "" {
+		d.snap.CurrentUser.Preferred2FA = preferred2FA
+	}
+	if locale != "" {
+		d.snap.CurrentUser.Locale = locale
+	}
+	for i := range d.snap.Users {
+		if d.snap.Users[i].Username == d.snap.CurrentUser.Username {
+			d.snap.Users[i].Preferred2FA = d.snap.CurrentUser.Preferred2FA
+			d.snap.Users[i].Locale = d.snap.CurrentUser.Locale
+		}
+	}
+	return nil
+}
+
+// ValidateConfig runs structural validation against the in-memory snapshot.
+func (d *DemoBackend) ValidateConfig(_ context.Context) ([]authelia.ValidationIssue, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	issues := authelia.ValidateSnapshot(d.snap)
+	d.snap.LastValidation = issues
+	return slices.Clone(issues), nil
+}
+
+// CheckHealth refreshes the health timestamp in demo mode.
+func (d *DemoBackend) CheckHealth(_ context.Context) (authelia.HealthStatus, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.snap.Health.CheckedAt = time.Now().UTC()
+	out := d.snap.Health
+	out.Providers = slices.Clone(out.Providers)
+	return out, nil
+}
+
+func dedupeSorted(vals []string) []string {
+	if len(vals) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(vals))
+	for _, v := range vals {
+		v = strings.TrimSpace(v)
+		if v != "" && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// LiveBackend connects the TUI to a real Authelia server and/or local YAML
+// configuration files. Full live CRUD endpoints are delivered in PRs #2-#6.
+type LiveBackend struct {
+	client     *authelia.Client
+	configPath string
+	usersFile  string
+}
+
+// NewLiveBackend constructs a [LiveBackend] backed by client and optional YAML paths.
+func NewLiveBackend(client *authelia.Client, configPath, usersFile string) *LiveBackend {
+	return &LiveBackend{
+		client:     client,
+		configPath: configPath,
+		usersFile:  usersFile,
+	}
+}
+
+var errNotWiredYet = errors.New("live mutation is not enabled yet — see docs/roadmap.md (PR #2-#6)")
+
+// Snapshot reads live health/state and any configured YAML files.
+func (l *LiveBackend) Snapshot(ctx context.Context) (authelia.Snapshot, error) {
+	snap := authelia.Snapshot{
+		Server: authelia.ServerInfo{
+			DefaultPolicy: "deny",
+		},
+	}
+	if l.client != nil {
+		snap.Server.URL = l.client.BaseURL()
+		snap.Server.AdminURL = l.client.AdminURL()
+		if h, err := l.client.CheckHealthVerbose(ctx); err == nil {
+			snap.Health = h
+		}
+	}
+	if l.configPath != "" {
+		sum, err := authelia.LoadConfigSummary(ctx, l.configPath)
+		if err != nil {
+			return snap, err
+		}
+		snap.Server.DefaultPolicy = sum.DefaultPolicy
+		snap.Rules = sum.Rules
+		snap.OIDCClients = sum.OIDCClients
+		snap.ConfigSections = sum.Sections
+	}
+	if l.usersFile != "" {
+		users, err := authelia.LoadUsersFile(ctx, l.usersFile)
+		if err != nil {
+			return snap, err
+		}
+		snap.Users = users
+	}
+	return snap, nil
+}
+
+// CreateUser returns a roadmap placeholder until PR #2.
+func (*LiveBackend) CreateUser(context.Context, authelia.User) error { return errNotWiredYet }
+
+// UpdateUser returns a roadmap placeholder until PR #2.
+func (*LiveBackend) UpdateUser(context.Context, authelia.User) error { return errNotWiredYet }
+
+// DeleteUser returns a roadmap placeholder until PR #2.
+func (*LiveBackend) DeleteUser(context.Context, string) error { return errNotWiredYet }
+
+// SetUserGroups returns a roadmap placeholder until PR #2.
+func (*LiveBackend) SetUserGroups(context.Context, string, []string) error { return errNotWiredYet }
+
+// CreateGroup returns a roadmap placeholder until PR #2.
+func (*LiveBackend) CreateGroup(context.Context, authelia.Group) error { return errNotWiredYet }
+
+// DeleteGroup returns a roadmap placeholder until PR #2.
+func (*LiveBackend) DeleteGroup(context.Context, string) error { return errNotWiredYet }
+
+// SetGroupMembers returns a roadmap placeholder until PR #2.
+func (*LiveBackend) SetGroupMembers(context.Context, string, []string) error { return errNotWiredYet }
+
+// CreateRule returns a roadmap placeholder until PR #3.
+func (*LiveBackend) CreateRule(context.Context, authelia.AccessRule) error { return errNotWiredYet }
+
+// UpdateRule returns a roadmap placeholder until PR #3.
+func (*LiveBackend) UpdateRule(context.Context, authelia.AccessRule) error { return errNotWiredYet }
+
+// DeleteRule returns a roadmap placeholder until PR #3.
+func (*LiveBackend) DeleteRule(context.Context, string) error { return errNotWiredYet }
+
+// MoveRule returns a roadmap placeholder until PR #3.
+func (*LiveBackend) MoveRule(context.Context, string, int) error { return errNotWiredYet }
+
+// CheckPolicy evaluates req against the loaded configuration.yml rules.
+func (l *LiveBackend) CheckPolicy(ctx context.Context, req authelia.PolicyCheckRequest) (authelia.PolicyCheckResult, error) {
+	if l.configPath == "" {
+		return authelia.PolicyCheckResult{}, errors.New("config_path is required for live policy checks")
+	}
+	sum, err := authelia.LoadConfigSummary(ctx, l.configPath)
+	if err != nil {
+		return authelia.PolicyCheckResult{}, err
+	}
+	return authelia.EvaluatePolicy(sum.DefaultPolicy, sum.Rules, req), nil
+}
+
+// CreateOIDCClient returns a roadmap placeholder until PR #4.
+func (*LiveBackend) CreateOIDCClient(context.Context, authelia.OIDCClient) error {
+	return errNotWiredYet
+}
+
+// UpdateOIDCClient returns a roadmap placeholder until PR #4.
+func (*LiveBackend) UpdateOIDCClient(context.Context, authelia.OIDCClient) error {
+	return errNotWiredYet
+}
+
+// DeleteOIDCClient returns a roadmap placeholder until PR #4.
+func (*LiveBackend) DeleteOIDCClient(context.Context, string) error { return errNotWiredYet }
+
+// RevokeSession returns a roadmap placeholder until PR #6.
+func (*LiveBackend) RevokeSession(context.Context, string) error { return errNotWiredYet }
+
+// RevokeUserSessions returns a roadmap placeholder until PR #6.
+func (*LiveBackend) RevokeUserSessions(context.Context, string) error { return errNotWiredYet }
+
+// DeleteTOTP returns a roadmap placeholder until PR #6.
+func (*LiveBackend) DeleteTOTP(context.Context, string) error { return errNotWiredYet }
+
+// RenameWebAuthn returns a roadmap placeholder until PR #6.
+func (*LiveBackend) RenameWebAuthn(context.Context, string, string) error { return errNotWiredYet }
+
+// DeleteWebAuthn returns a roadmap placeholder until PR #6.
+func (*LiveBackend) DeleteWebAuthn(context.Context, string) error { return errNotWiredYet }
+
+// RegenerateRecoveryCodes returns a roadmap placeholder until PR #6.
+func (*LiveBackend) RegenerateRecoveryCodes(context.Context, string) (authelia.RecoveryCodesStatus, error) {
+	return authelia.RecoveryCodesStatus{}, errNotWiredYet
+}
+
+// AddBan returns a roadmap placeholder until PR #6.
+func (*LiveBackend) AddBan(context.Context, authelia.RegulationBan) error { return errNotWiredYet }
+
+// RevokeBan returns a roadmap placeholder until PR #6.
+func (*LiveBackend) RevokeBan(context.Context, string) error { return errNotWiredYet }
+
+// UnlinkExternalIdentity returns a roadmap placeholder until PR #6.
+func (*LiveBackend) UnlinkExternalIdentity(context.Context, string) error { return errNotWiredYet }
+
+// UpdateSelfProfile returns a roadmap placeholder until PR #6.
+func (*LiveBackend) UpdateSelfProfile(context.Context, string, string) error { return errNotWiredYet }
+
+// ValidateConfig validates the live configuration snapshot.
+func (l *LiveBackend) ValidateConfig(ctx context.Context) ([]authelia.ValidationIssue, error) {
+	snap, err := l.Snapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return authelia.ValidateSnapshot(snap), nil
+}
+
+// CheckHealth probes the configured live Authelia HTTP server.
+func (l *LiveBackend) CheckHealth(ctx context.Context) (authelia.HealthStatus, error) {
+	if l.client == nil {
+		return authelia.HealthStatus{}, errors.New("no live server URL configured")
+	}
+	return l.client.CheckHealthVerbose(ctx)
+}

@@ -1,0 +1,177 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/pixelrazor/authelia-tui/internal/config"
+	"github.com/pixelrazor/authelia-tui/internal/session"
+	"github.com/pixelrazor/authelia-tui/internal/tui/components/confirm"
+	"github.com/pixelrazor/authelia-tui/internal/tui/components/contextmenu"
+	"github.com/pixelrazor/authelia-tui/internal/tui/components/form"
+	"github.com/pixelrazor/authelia-tui/internal/tui/components/themepicker"
+	"github.com/pixelrazor/authelia-tui/internal/tui/layout"
+)
+
+func findZone(zones *layout.Registry, target string) (int, int, bool) {
+	for y := range 32 {
+		for x := range 110 {
+			if id, ok := zones.Hit(x, y); ok && id == target {
+				return x, y, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func TestAppKeyboardMouseDividerThemeAndKeyring(t *testing.T) {
+	cfg := config.Default()
+	cfg.Profiles = map[string]config.Profile{
+		"homelab": {URL: "https://auth.home.local", Username: "alice"},
+	}
+	app := New(Options{
+		Config:  cfg,
+		Demo:    true,
+		NoProbe: true,
+	})
+
+	// Initial window size & load snapshot.
+	next, _ := app.Update(tea.WindowSizeMsg{Width: 110, Height: 32})
+	app = next.(App)
+	next, _ = app.Update(app.loadSnapshotCmd()())
+	app = next.(App)
+
+	view := app.View()
+	if !view.AltScreen || view.MouseMode != tea.MouseModeAllMotion {
+		t.Fatalf("expected AltScreen and MouseModeAllMotion, got alt=%v mouse=%v", view.AltScreen, view.MouseMode)
+	}
+	if !strings.Contains(view.Content, "alice") {
+		t.Fatalf("expected demo user alice rendered in workspace")
+	}
+
+	// Click tab 3 (Rules).
+	tx, ty, ok := findZone(app.zones, "tab.2")
+	if !ok {
+		t.Fatalf("tab.2 zone not found")
+	}
+	next, _ = app.Update(tea.MouseClickMsg{X: tx, Y: ty, Button: tea.MouseLeft})
+	app = next.(App)
+	if app.activeTab != TabRules {
+		t.Fatalf("expected TabRules after clicking tab.2, got %v", app.activeTab)
+	}
+
+	// Divider drag and release clamps ratio safely.
+	dx, dy, ok := findZone(app.zones, "pane.divider")
+	if !ok {
+		t.Fatalf("pane.divider zone not found")
+	}
+	next, _ = app.Update(tea.MouseClickMsg{X: dx, Y: dy, Button: tea.MouseLeft})
+	app = next.(App)
+	next, _ = app.Update(tea.MouseMotionMsg{X: 90, Y: dy})
+	app = next.(App)
+	if app.splitRatio > 0.65 {
+		t.Fatalf("divider ratio exceeded upper clamp: %f", app.splitRatio)
+	}
+	next, _ = app.Update(tea.MouseReleaseMsg{X: 90, Y: dy, Button: tea.MouseLeft})
+	app = next.(App)
+	if app.draggingDiv {
+		t.Fatalf("expected draggingDiv false after release")
+	}
+
+	// Right-click context menu & outside right-click retarget.
+	rx, ry, ok := findZone(app.zones, "list.row.0")
+	if !ok {
+		t.Fatalf("list.row.0 zone not found")
+	}
+	next, cmd := app.Update(tea.MouseClickMsg{X: rx, Y: ry, Button: tea.MouseRight})
+	app = next.(App)
+	if cmd != nil {
+		next, _ = app.Update(cmd())
+		app = next.(App)
+	}
+	if app.activeOverlay != overlayContextMenu {
+		t.Fatalf("expected context menu open")
+	}
+	_ = app.View()
+	rx2, ry2, ok := findZone(app.zones, "list.row.1")
+	if ok {
+		next, cmd = app.Update(tea.MouseClickMsg{X: rx2, Y: ry2, Button: tea.MouseRight})
+		app = next.(App)
+		if dis, isDis := cmd().(contextmenu.DismissMsg); isDis && dis.RetargetRightClick {
+			next, cmd = app.Update(dis)
+			app = next.(App)
+			if cmd != nil {
+				next, _ = app.Update(cmd())
+				app = next.(App)
+			}
+			if app.activeOverlay != overlayContextMenu {
+				t.Fatalf("expected context menu retargeted on outside right-click")
+			}
+		}
+	}
+	app.closeAllOverlays()
+
+	// Theme picker live preview & cancel restores previous theme.
+	orig := app.themeName
+	app.openThemePicker()
+	next, _ = app.Update(themepicker.PreviewMsg{Theme: app.opts.Registry.List()[1]})
+	app = next.(App)
+	if app.themeName == orig {
+		t.Fatalf("expected preview to change active theme")
+	}
+	next, _ = app.Update(themepicker.CancelledMsg{})
+	app = next.(App)
+	if app.themeName != orig {
+		t.Fatalf("expected cancel to restore %q, got %q", orig, app.themeName)
+	}
+
+	// Dirty form cancel shows discard confirmation without closing form immediately.
+	next, _ = app.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+	app = next.(App)
+	_ = app.openCreateUserForm()
+	next, _ = app.Update(form.DirtyCancelMsg{ID: formUserCreateID})
+	app = next.(App)
+	if app.activeOverlay != overlayConfirm || app.onConfirmID != "form.discard" {
+		t.Fatalf("expected dirty-form discard confirm modal")
+	}
+	next, _ = app.Update(confirm.ResultMsg{ID: "form.discard", Confirmed: false})
+	app = next.(App)
+	if app.activeOverlay != overlayForm || !app.form.IsOpen() {
+		t.Fatalf("expected declining discard to return to dirty form")
+	}
+	app.closeAllOverlays()
+
+	// Keyring unavailable triggers one-time prompt with OSC 8 link.
+	next, _ = app.Update(KeyringProbeResultMsg{Store: session.NewMemoryStore(), KeyringOK: false, Hint: "unavailable"})
+	app = next.(App)
+	if app.activeOverlay != overlayConfirm || app.onConfirmID != "keyring.fallback" {
+		t.Fatalf("expected one-time keyring fallback confirm modal")
+	}
+	modalView := app.View().Content
+	if !strings.Contains(modalView, "\x1b]8;;") {
+		t.Fatalf("expected OSC 8 hyperlink in keyring prompt modal")
+	}
+	next, _ = app.Update(confirm.ResultMsg{ID: "keyring.fallback", Confirmed: false})
+	app = next.(App)
+	if !app.opts.Config.KeyringPrompted {
+		t.Fatalf("expected KeyringPrompted remembered even when declined")
+	}
+
+	// Second probe must NOT prompt again.
+	next, _ = app.Update(KeyringProbeResultMsg{Store: session.NewMemoryStore(), KeyringOK: false})
+	app = next.(App)
+	if app.activeOverlay == overlayConfirm {
+		t.Fatalf("keyring fallback must only prompt once")
+	}
+
+	// BackgroundColorMsg auto-switches light/dark.
+	app.opts.Config.Theme = "auto"
+	app.isDark = true
+	next, _ = app.Update(tea.BackgroundColorMsg{})
+	app = next.(App)
+	if app.themeName != "catppuccin-latte" && app.themeName != "catppuccin-mocha" {
+		t.Fatalf("unexpected auto theme: %q", app.themeName)
+	}
+}
