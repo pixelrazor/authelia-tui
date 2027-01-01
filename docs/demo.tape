@@ -75,7 +75,15 @@ Sleep 1.0s
 Type "2"
 Sleep 1.0s
 
-# 5. Command Palette
+# 5. Interactive access-control policy check on Rules tab
+Type "3"
+Sleep 0.6s
+Type "c"
+Sleep 0.7s
+Enter
+Sleep 1.2s
+
+# 6. Command Palette
 Ctrl+p
 Sleep 0.7s
 Type "validate"
@@ -83,7 +91,7 @@ Sleep 0.6s
 Enter
 Sleep 1.2s
 
-# 6. Live-preview all 6 themes
+# 7. Live-preview all 6 themes
 Type "T"
 Sleep 0.6s
 Down

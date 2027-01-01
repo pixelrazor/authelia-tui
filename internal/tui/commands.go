@@ -349,6 +349,16 @@ func workspaceActionSpecs() []actionSpec {
 			Run: func(m *App) tea.Cmd { return m.openElevateSessionForm() },
 		},
 		{
+			ID: "profile.save", PaletteTitle: "Save Server Profile...",
+			InPalette: true, Available: inWorkspace,
+			Run: func(m *App) tea.Cmd { return m.openSaveProfileForm() },
+		},
+		{
+			ID: "profile.delete", PaletteTitle: "Delete Server Profile...",
+			InPalette: true, Available: func(m App) bool { return inWorkspace(m) && len(m.opts.Config.Profiles) > 0 },
+			Run: func(m *App) tea.Cmd { return m.openDeleteProfileFlow() },
+		},
+		{
 			ID: "logout", Key: "L", PaletteTitle: "Sign Out / Switch Server",
 			InPalette: true, Available: inWorkspace,
 			Run: func(m *App) tea.Cmd {
@@ -473,10 +483,7 @@ func (m App) paletteCommands() []palette.Command {
 
 func (m *App) executeCommand(id string) tea.Cmd {
 	if name, ok := strings.CutPrefix(id, "profile:"); ok {
-		if err := m.opts.Config.SelectProfile(name); err != nil {
-			return m.toast.Show(err.Error(), toast.KindError, 0)
-		}
-		return m.toast.Show("Switched profile to "+name, toast.KindInfo, 0)
+		return m.switchProfile(name)
 	}
 	for _, spec := range workspaceActionSpecs() {
 		if spec.ID == id && spec.Run != nil {

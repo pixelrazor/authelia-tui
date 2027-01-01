@@ -50,10 +50,16 @@ make build
 | Groups / Members sync | `g` (on Users or Groups tab) |
 | Check Access Policy | `c` |
 | Validate Config / Health | `v` / `H` |
+| Set Password / Reset (Users) | `p` / `R` |
+| Change Password / Duo / Enroll TOTP / Sign Out All (Self-Service) | `p` / `D` / `n` / `X` |
+| Elevate Session (OTP) | `E` |
+| Save / Switch / Delete Profiles | Command Palette (`ctrl+p` / `:`) |
 | Command Palette | `ctrl+p` or `:` |
 | Theme Picker / Cycle | `T` / `t` (or click theme badge) |
 | Debug Log Drawer | `~` |
 | Full Help / Quit | `?` / `q` |
+
+The interactive showcase storyboard lives in [`docs/demo.tape`](docs/demo.tape) and auto-renders via GitHub Actions on pushes to `main`.
 
 ## Documentation
 

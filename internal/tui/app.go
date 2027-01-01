@@ -648,6 +648,12 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case profileSavedMsg:
+		if msg.Err != nil {
+			m.opts.Logger.Warn("failed to persist profile update", "profile", msg.Name, "action", msg.Action, "err", msg.Err)
+		}
+		return m, nil
+
 	// Typed modal completion messages.
 	case confirm.ResultMsg:
 		return m, m.invokeConfirm(msg.ID, msg.Confirmed)

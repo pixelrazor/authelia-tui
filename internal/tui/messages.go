@@ -119,3 +119,9 @@ type storageSavedMsg struct {
 	Policy session.Policy
 	Err    error
 }
+
+type profileSavedMsg struct {
+	Name   string
+	Action string
+	Err    error
+}

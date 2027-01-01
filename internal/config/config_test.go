@@ -180,3 +180,66 @@ func TestInvalidEnvAndProfile(t *testing.T) {
 		t.Fatalf("expected error for empty Save path")
 	}
 }
+
+func TestSaveAndDeleteProfilePreservesOnDiskValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	onDisk := Default()
+	onDisk.Theme = "nord"
+	onDisk.URL = "https://initial.example.com"
+	if err := Save(path, onDisk); err != nil {
+		t.Fatalf("Save onDisk failed: %v", err)
+	}
+
+	// Transient CLI override must not leak into config.json on SaveProfile or DeleteProfile.
+	transient := onDisk
+	transient.Theme = "dracula"
+
+	prof := Profile{
+		URL:      "https://staging.example.com",
+		AdminURL: "https://staging-admin.example.com",
+		Username: "ops",
+	}
+	if err := SaveProfile(path, transient, "  staging  ", prof); err != nil {
+		t.Fatalf("SaveProfile failed: %v", err)
+	}
+	if err := SaveProfile(path, transient, " ", prof); err == nil {
+		t.Fatalf("expected error for empty profile name")
+	}
+	if err := SaveActiveProfile(path, transient, "staging"); err != nil {
+		t.Fatalf("SaveActiveProfile failed: %v", err)
+	}
+
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if got.Theme != "nord" {
+		t.Fatalf("Theme clobbered by transient override: got %q, want nord", got.Theme)
+	}
+	if got.ActiveProfile != "staging" {
+		t.Fatalf("ActiveProfile = %q, want staging", got.ActiveProfile)
+	}
+	if got.Profiles["staging"].AdminURL != "https://staging-admin.example.com" {
+		t.Fatalf("saved profile mismatch: %+v", got.Profiles["staging"])
+	}
+
+	if err := DeleteProfile(path, transient, "missing"); err == nil {
+		t.Fatalf("expected error deleting missing profile")
+	}
+	if err := DeleteProfile(path, transient, "staging"); err != nil {
+		t.Fatalf("DeleteProfile failed: %v", err)
+	}
+	got, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load after delete failed: %v", err)
+	}
+	if got.ActiveProfile != "" {
+		t.Fatalf("ActiveProfile should be cleared after deleting active profile, got %q", got.ActiveProfile)
+	}
+	if _, exists := got.Profiles["staging"]; exists {
+		t.Fatalf("staging profile should have been removed")
+	}
+	if got.Theme != "nord" {
+		t.Fatalf("Theme clobbered on DeleteProfile: got %q, want nord", got.Theme)
+	}
+}

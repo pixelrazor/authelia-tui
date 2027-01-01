@@ -55,3 +55,11 @@
 - **Memory-only (`none`):** Sessions live only in memory for the current process.
 - **Passwords are never stored** under any policy, and there is intentionally **no `--password` CLI flag**.
 - **Session lifecycle:** Successful live login or 2FA completion saves the opaque session cookie and CSRF token (plus `Remember session` preference) via the active store; signing out clears the server session and local store entry.
+
+## Managing Profiles
+
+From the Command Palette (`ctrl+p` or `:`), you can:
+
+- **Save Server Profile...** — create or update a named profile (`url`, optional `admin_url`, `config_path`, `users_file`, `username` — never passwords) via atomic field-scoped writes.
+- **Switch Profile: `<name>`** — persist `active_profile`, increment `sessionGen` to discard stale in-flight responses, and retarget to the selected server or local YAML files.
+- **Delete Server Profile...** — remove a saved profile from `config.json` (clearing `active_profile` if deleted) without touching saved session cookies or transient CLI overrides.
