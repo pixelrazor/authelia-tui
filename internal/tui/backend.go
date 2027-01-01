@@ -21,6 +21,8 @@ type Backend interface {
 	UpdateUser(ctx context.Context, user authelia.User) error
 	DeleteUser(ctx context.Context, username string) error
 	SetUserGroups(ctx context.Context, username string, groups []string) error
+	SetUserPassword(ctx context.Context, username, newPassword, scheme string) error
+	SendPasswordReset(ctx context.Context, username string) error
 
 	CreateGroup(ctx context.Context, group authelia.Group) error
 	DeleteGroup(ctx context.Context, name string) error
@@ -184,6 +186,36 @@ func (d *DemoBackend) SetUserGroups(_ context.Context, username string, groups [
 	clean := dedupeSorted(groups)
 	d.snap.Users[idx].Groups = clean
 	d.syncGroupMembersFromUserLocked(username, clean)
+	return nil
+}
+
+// SetUserPassword updates password metadata on DemoBackend without storing or
+// logging the plaintext password.
+func (d *DemoBackend) SetUserPassword(_ context.Context, username, newPassword, scheme string) error {
+	if len(newPassword) < 8 {
+		return errors.New("password must be at least 8 characters")
+	}
+	if scheme == "" {
+		scheme = "argon2id"
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := slices.IndexFunc(d.snap.Users, func(u authelia.User) bool { return u.Username == username })
+	if idx < 0 {
+		return fmt.Errorf("user %q not found", username)
+	}
+	d.snap.Users[idx].PasswordSet = true
+	d.snap.Users[idx].PasswordScheme = scheme
+	return nil
+}
+
+// SendPasswordReset validates username exists in DemoBackend.
+func (d *DemoBackend) SendPasswordReset(_ context.Context, username string) error {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if !slices.ContainsFunc(d.snap.Users, func(u authelia.User) bool { return u.Username == username }) {
+		return fmt.Errorf("user %q not found", username)
+	}
 	return nil
 }
 
@@ -552,23 +584,29 @@ func dedupeSorted(vals []string) []string {
 }
 
 // LiveBackend connects the TUI to a real Authelia server and/or local YAML
-// configuration files. Full live CRUD endpoints are delivered in PRs #2-#6.
+// configuration files.
 type LiveBackend struct {
 	client     *authelia.Client
 	configPath string
 	usersFile  string
+	usersStore *authelia.UsersFileStore
 }
 
 // NewLiveBackend constructs a [LiveBackend] backed by client and optional YAML paths.
 func NewLiveBackend(client *authelia.Client, configPath, usersFile string) *LiveBackend {
+	var usersStore *authelia.UsersFileStore
+	if usersFile != "" {
+		usersStore = authelia.NewUsersFileStore(usersFile)
+	}
 	return &LiveBackend{
 		client:     client,
 		configPath: configPath,
 		usersFile:  usersFile,
+		usersStore: usersStore,
 	}
 }
 
-var errNotWiredYet = errors.New("live mutation is not enabled yet — see docs/roadmap.md (PR #2-#6)")
+var errNotWiredYet = errors.New("live mutation is not enabled yet — see docs/roadmap.md (PR #3-#6)")
 
 // Snapshot reads live health/state and any configured YAML files.
 func (l *LiveBackend) Snapshot(ctx context.Context) (authelia.Snapshot, error) {
@@ -594,36 +632,114 @@ func (l *LiveBackend) Snapshot(ctx context.Context) (authelia.Snapshot, error) {
 		snap.OIDCClients = sum.OIDCClients
 		snap.ConfigSections = sum.Sections
 	}
-	if l.usersFile != "" {
-		users, err := authelia.LoadUsersFile(ctx, l.usersFile)
+	if l.usersStore != nil {
+		users, err := l.usersStore.ListUsers(ctx)
+		if err != nil {
+			return snap, err
+		}
+		groups, err := l.usersStore.ListGroups(ctx)
 		if err != nil {
 			return snap, err
 		}
 		snap.Users = users
+		snap.Groups = groups
+	} else if l.client != nil {
+		if users, err := l.client.AdminListUsers(ctx); err == nil {
+			snap.Users = users
+			snap.Server.AdminAPIEnabled = true
+			snap.Server.UserMgmtEnabled = true
+		}
+		if groups, err := l.client.AdminListGroups(ctx); err == nil {
+			snap.Groups = groups
+			snap.Server.GroupMgmtEnabled = true
+		}
 	}
 	return snap, nil
 }
 
-// CreateUser returns a roadmap placeholder until PR #2.
-func (*LiveBackend) CreateUser(context.Context, authelia.User) error { return errNotWiredYet }
+// CreateUser writes a new user via [UsersFileStore] or the Admin API.
+func (l *LiveBackend) CreateUser(ctx context.Context, user authelia.User) error {
+	if l.usersStore != nil {
+		return l.usersStore.CreateUser(ctx, user)
+	}
+	if l.client != nil {
+		return l.client.AdminCreateUser(ctx, user, "")
+	}
+	return errors.New("configure users_file or admin server url to create users")
+}
 
-// UpdateUser returns a roadmap placeholder until PR #2.
-func (*LiveBackend) UpdateUser(context.Context, authelia.User) error { return errNotWiredYet }
+// UpdateUser updates metadata via [UsersFileStore] preserving existing digests.
+func (l *LiveBackend) UpdateUser(ctx context.Context, user authelia.User) error {
+	if l.usersStore != nil {
+		return l.usersStore.UpdateUser(ctx, user)
+	}
+	return errors.New("users_file is required to update user metadata")
+}
 
-// DeleteUser returns a roadmap placeholder until PR #2.
-func (*LiveBackend) DeleteUser(context.Context, string) error { return errNotWiredYet }
+// DeleteUser removes username via [UsersFileStore] or the Admin API.
+func (l *LiveBackend) DeleteUser(ctx context.Context, username string) error {
+	if l.usersStore != nil {
+		return l.usersStore.DeleteUser(ctx, username)
+	}
+	if l.client != nil {
+		return l.client.AdminDeleteUser(ctx, username)
+	}
+	return errors.New("configure users_file or admin server url to delete users")
+}
 
-// SetUserGroups returns a roadmap placeholder until PR #2.
-func (*LiveBackend) SetUserGroups(context.Context, string, []string) error { return errNotWiredYet }
+// SetUserGroups updates group memberships in [UsersFileStore].
+func (l *LiveBackend) SetUserGroups(ctx context.Context, username string, groups []string) error {
+	if l.usersStore != nil {
+		return l.usersStore.SetUserGroups(ctx, username, groups)
+	}
+	return errors.New("users_file is required to update group memberships")
+}
 
-// CreateGroup returns a roadmap placeholder until PR #2.
-func (*LiveBackend) CreateGroup(context.Context, authelia.Group) error { return errNotWiredYet }
+// SetUserPassword hashes and stores a password via [UsersFileStore] or Admin API.
+func (l *LiveBackend) SetUserPassword(ctx context.Context, username, newPassword, scheme string) error {
+	if l.usersStore != nil {
+		return l.usersStore.SetPassword(ctx, username, newPassword, scheme)
+	}
+	if l.client != nil {
+		return l.client.AdminChangePassword(ctx, username, newPassword)
+	}
+	return errors.New("configure users_file or admin server url to set passwords")
+}
 
-// DeleteGroup returns a roadmap placeholder until PR #2.
-func (*LiveBackend) DeleteGroup(context.Context, string) error { return errNotWiredYet }
+// SendPasswordReset triggers an email password reset via the Admin API.
+func (l *LiveBackend) SendPasswordReset(ctx context.Context, username string) error {
+	if l.client != nil {
+		return l.client.AdminResetPassword(ctx, username)
+	}
+	return errors.New("live server url with admin API is required to send password resets")
+}
 
-// SetGroupMembers returns a roadmap placeholder until PR #2.
-func (*LiveBackend) SetGroupMembers(context.Context, string, []string) error { return errNotWiredYet }
+// CreateGroup creates a group via the Admin API when connected.
+func (l *LiveBackend) CreateGroup(ctx context.Context, group authelia.Group) error {
+	if l.client != nil {
+		return l.client.AdminCreateGroup(ctx, group.Name)
+	}
+	return errors.New("file backend groups are derived from user memberships — assign the group to a user")
+}
+
+// DeleteGroup removes a group via [UsersFileStore] or the Admin API.
+func (l *LiveBackend) DeleteGroup(ctx context.Context, name string) error {
+	if l.usersStore != nil {
+		return l.usersStore.DeleteGroup(ctx, name)
+	}
+	if l.client != nil {
+		return l.client.AdminDeleteGroup(ctx, name)
+	}
+	return errors.New("configure users_file or admin server url to delete groups")
+}
+
+// SetGroupMembers syncs membership in [UsersFileStore].
+func (l *LiveBackend) SetGroupMembers(ctx context.Context, name string, members []string) error {
+	if l.usersStore != nil {
+		return l.usersStore.SetGroupMembers(ctx, name, members)
+	}
+	return errors.New("users_file is required to update group members")
+}
 
 // CreateRule returns a roadmap placeholder until PR #3.
 func (*LiveBackend) CreateRule(context.Context, authelia.AccessRule) error { return errNotWiredYet }
