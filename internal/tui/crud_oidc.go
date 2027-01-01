@@ -2,12 +2,15 @@ package tui
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/pixelrazor/authelia-tui/internal/authelia"
 	"github.com/pixelrazor/authelia-tui/internal/tui/components/form"
+	"github.com/pixelrazor/authelia-tui/internal/tui/components/multiselect"
+	"github.com/pixelrazor/authelia-tui/internal/tui/components/toast"
 )
 
 func (m App) selectedOIDCClient() (authelia.OIDCClient, bool) {
@@ -118,6 +121,88 @@ func (m *App) openDeleteOIDCConfirm() tea.Cmd {
 		return func() tea.Msg {
 			err := b.DeleteOIDCClient(context.Background(), id)
 			return MutationResultMsg{Gen: gen, Summary: "Deleted OIDC client " + id, Err: err}
+		}
+	})
+	return nil
+}
+
+func (m *App) openRotateOIDCSecretConfirm() tea.Cmd {
+	c, ok := m.selectedOIDCClient()
+	if !ok {
+		return nil
+	}
+	if c.Public {
+		return m.toast.Show("Public client "+c.ClientID+" cannot have a secret", toast.KindWarn, 0)
+	}
+	id := c.ClientID
+	m.openConfirm("oidc.rotate_secret", "Rotate secret for "+id+"?", "Existing client secret digest will be replaced with a new PBKDF2-SHA512 hash.", func(a *App, confirmed bool) tea.Cmd {
+		if !confirmed {
+			return nil
+		}
+		gen := a.sessionGen
+		b := a.backend
+		return func() tea.Msg {
+			secret, err := b.RotateOIDCClientSecret(context.Background(), id)
+			return OIDCSecretRotatedMsg{Gen: gen, ClientID: id, Secret: secret, Err: err}
+		}
+	})
+	return nil
+}
+
+func (m *App) openOIDCScopesMulti() tea.Cmd {
+	c, ok := m.selectedOIDCClient()
+	if !ok {
+		return nil
+	}
+	allScopes := []string{"openid", "profile", "email", "groups", "address", "phone", "offline_access", "authelia.bearer.authz"}
+	opts := make([]multiselect.Option, 0, len(allScopes))
+	for _, sc := range allScopes {
+		opts = append(opts, multiselect.Option{
+			ID:       sc,
+			Label:    sc,
+			Selected: slices.Contains(c.Scopes, sc),
+		})
+	}
+	id := c.ClientID
+	m.openMulti("oidc.scopes", "Scopes for "+id, "Space to toggle, Enter to save scopes", opts, func(a *App, res multiselect.SubmitMsg) tea.Cmd {
+		gen := a.sessionGen
+		b := a.backend
+		selected := slices.Clone(res.Selected)
+		return func() tea.Msg {
+			err := b.SetOIDCClientScopes(context.Background(), id, selected)
+			return MutationResultMsg{Gen: gen, Summary: "Updated scopes for " + id, Err: err, Select: id}
+		}
+	})
+	return nil
+}
+
+func (m *App) openOIDCGrantsMulti() tea.Cmd {
+	c, ok := m.selectedOIDCClient()
+	if !ok {
+		return nil
+	}
+	allGrants := []string{
+		"authorization_code",
+		"refresh_token",
+		"client_credentials",
+		"urn:ietf:params:oauth:grant-type:device_code",
+	}
+	opts := make([]multiselect.Option, 0, len(allGrants))
+	for _, gr := range allGrants {
+		opts = append(opts, multiselect.Option{
+			ID:       gr,
+			Label:    gr,
+			Selected: slices.Contains(c.GrantTypes, gr),
+		})
+	}
+	id := c.ClientID
+	m.openMulti("oidc.grants", "Grant types for "+id, "Space to toggle, Enter to save grant_types", opts, func(a *App, res multiselect.SubmitMsg) tea.Cmd {
+		gen := a.sessionGen
+		b := a.backend
+		selected := slices.Clone(res.Selected)
+		return func() tea.Msg {
+			err := b.SetOIDCClientGrants(context.Background(), id, selected)
+			return MutationResultMsg{Gen: gen, Summary: "Updated grant types for " + id, Err: err, Select: id}
 		}
 	})
 	return nil

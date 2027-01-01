@@ -483,6 +483,22 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.opts.Logger.Info("mutation applied", "summary", msg.Summary)
 		return m, tea.Batch(m.loadSnapshotCmd(), m.toast.Show(msg.Summary, toast.KindInfo, 0))
 
+	case OIDCSecretRotatedMsg:
+		if msg.Gen != m.sessionGen {
+			return m, nil
+		}
+		if msg.Err != nil {
+			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
+		}
+		m.openConfirm(
+			"oidc.secret_shown",
+			"New secret for "+msg.ClientID,
+			"Copy this secret now — only its PBKDF2-SHA512 digest is saved and it will not be shown again:\n\n"+msg.Secret,
+			func(*App, bool) tea.Cmd { return nil },
+		)
+		m.confirm.SetLabels("Close", "Done")
+		return m, tea.Batch(m.loadSnapshotCmd(), m.toast.Show("Rotated secret for "+msg.ClientID, toast.KindInfo, 0))
+
 	case PolicyCheckDoneMsg:
 		if msg.Gen != m.sessionGen {
 			return m, nil

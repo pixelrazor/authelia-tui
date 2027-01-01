@@ -29,7 +29,10 @@ type rawConfigFile struct {
 	} `yaml:"access_control"`
 	IdentityProviders struct {
 		OIDC struct {
-			Clients []OIDCClient `yaml:"clients"`
+			Clients []struct {
+				OIDCClient   `yaml:",inline"`
+				ClientSecret string `yaml:"client_secret"`
+			} `yaml:"clients"`
 		} `yaml:"oidc"`
 	} `yaml:"identity_providers"`
 }
@@ -51,16 +54,7 @@ func LoadUsersFile(ctx context.Context, path string) ([]User, error) {
 	}
 	users := make([]User, 0, len(raw.Users))
 	for uname, entry := range raw.Users {
-		scheme := ""
-		if strings.HasPrefix(entry.Password, "$argon2id$") {
-			scheme = "argon2id"
-		} else if strings.HasPrefix(entry.Password, "$2") {
-			scheme = "bcrypt"
-		} else if strings.HasPrefix(entry.Password, "$pbkdf2") {
-			scheme = "pbkdf2"
-		} else if entry.Password != "" {
-			scheme = "hashed"
-		}
+		scheme := PasswordScheme(entry.Password)
 		users = append(users, User{
 			Username:       uname,
 			DisplayName:    entry.DisplayName,
@@ -109,6 +103,12 @@ func LoadConfigSummary(ctx context.Context, path string) (ConfigSummary, error) 
 			raw.AccessControl.Rules[i].ID = fmt.Sprintf("rule-%d", i+1)
 		}
 	}
+	clients := make([]OIDCClient, 0, len(raw.IdentityProviders.OIDC.Clients))
+	for _, entry := range raw.IdentityProviders.OIDC.Clients {
+		c := entry.OIDCClient
+		c.HasSecret = strings.TrimSpace(entry.ClientSecret) != ""
+		clients = append(clients, c)
+	}
 	sections := []ConfigSection{
 		{
 			Name:    "access_control",
@@ -140,7 +140,7 @@ func LoadConfigSummary(ctx context.Context, path string) (ConfigSummary, error) 
 	return ConfigSummary{
 		DefaultPolicy: defPolicy,
 		Rules:         raw.AccessControl.Rules,
-		OIDCClients:   raw.IdentityProviders.OIDC.Clients,
+		OIDCClients:   clients,
 		Sections:      sections,
 	}, nil
 }

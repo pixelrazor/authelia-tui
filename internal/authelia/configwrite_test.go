@@ -61,3 +61,36 @@ access_control:
 		t.Fatalf("expected 1 rule after delete, got %d", len(sum.Rules))
 	}
 }
+
+func TestConfigFileStoreOIDCClientsAndSecretRotation(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "configuration.yml")
+	store := NewConfigFileStore(path)
+
+	if err := store.CreateOIDCClient(ctx, OIDCClient{
+		ClientID: "grafana", ClientName: "Grafana", AuthorizationPolicy: "two_factor",
+		ConsentMode: "pre-configured", RedirectURIs: []string{"https://grafana.example.com/callback"},
+		Scopes: []string{"openid", "profile"}, GrantTypes: []string{"authorization_code"},
+	}); err != nil {
+		t.Fatalf("CreateOIDCClient failed: %v", err)
+	}
+	plain, err := store.RotateOIDCClientSecret(ctx, "grafana")
+	if err != nil || len(plain) < 20 {
+		t.Fatalf("RotateOIDCClientSecret failed: %v len=%d", err, len(plain))
+	}
+	// Editing metadata must preserve client_secret digest.
+	if err := store.UpdateOIDCClient(ctx, OIDCClient{
+		ClientID: "grafana", ClientName: "Grafana Ops", AuthorizationPolicy: "two_factor",
+		ConsentMode: "explicit", RedirectURIs: []string{"https://grafana.example.com/callback"},
+		Scopes: []string{"openid", "profile", "groups"}, GrantTypes: []string{"authorization_code"},
+	}); err != nil {
+		t.Fatalf("UpdateOIDCClient failed: %v", err)
+	}
+	sum, err := LoadConfigSummary(ctx, path)
+	if err != nil || len(sum.OIDCClients) != 1 || !sum.OIDCClients[0].HasSecret || sum.OIDCClients[0].ClientName != "Grafana Ops" {
+		t.Fatalf("unexpected OIDC summary: %+v err=%v", sum.OIDCClients, err)
+	}
+	if err := store.DeleteOIDCClient(ctx, "grafana"); err != nil {
+		t.Fatalf("DeleteOIDCClient failed: %v", err)
+	}
+}
