@@ -205,6 +205,45 @@ func workspaceActionSpecs() []actionSpec {
 			Run:       func(m *App) tea.Cmd { return m.checkHealthCmd() },
 		},
 		{
+			ID: "self.password", Key: "p", FooterLabel: "password", MenuLabel: "Change Password...", PaletteTitle: "Change My Password",
+			MenuGroup: 0, InContext: true, InEmptyMenu: true, InPalette: true,
+			Available: func(m App) bool { return inWorkspace(m) && m.selfService && m.activeTab == TabUsers },
+			InFooter:  func(m App) bool { return inWorkspace(m) && m.selfService && m.activeTab == TabUsers },
+			Run:       func(m *App) tea.Cmd { return m.openChangeOwnPasswordForm() },
+		},
+		{
+			ID: "sec.totp_register", Key: "n", FooterLabel: "enroll totp", MenuLabel: "Register TOTP...", EmptyMenuLabel: "Register TOTP...",
+			PaletteTitle: "Register TOTP Authenticator", MenuGroup: 0, InContext: true, InEmptyMenu: true, InPalette: true,
+			Available: func(m App) bool { return inWorkspace(m) && m.selfService && m.activeTab == TabGroups },
+			InFooter:  func(m App) bool { return inWorkspace(m) && m.selfService && m.activeTab == TabGroups },
+			Run:       func(m *App) tea.Cmd { return m.openRegisterTOTPConfirm() },
+		},
+		{
+			ID: "sec.totp_register_admin", Key: "A", FooterLabel: "enroll totp", MenuLabel: "Register TOTP...", EmptyMenuLabel: "Register TOTP...",
+			PaletteTitle: "Register User TOTP Authenticator", MenuGroup: 0, InContext: true, InEmptyMenu: true, InPalette: true,
+			Available: isAdminTab(TabSecurity),
+			InFooter:  isAdminTab(TabSecurity),
+			Run:       func(m *App) tea.Cmd { return m.openRegisterTOTPConfirm() },
+		},
+		{
+			ID: "self.duo_device", Key: "D", FooterLabel: "duo", MenuLabel: "Select Duo Device...", EmptyMenuLabel: "Select Duo Device...",
+			PaletteTitle: "Select Preferred Duo Device", MenuGroup: 0, InContext: true, InEmptyMenu: true, InPalette: true,
+			Available: func(m App) bool {
+				return inWorkspace(m) && m.selfService && (m.activeTab == TabUsers || m.activeTab == TabGroups)
+			},
+			InFooter: func(m App) bool {
+				return inWorkspace(m) && m.selfService && (m.activeTab == TabUsers || m.activeTab == TabGroups)
+			},
+			Run: func(m *App) tea.Cmd { return m.openSelectDuoDeviceForm() },
+		},
+		{
+			ID: "self.logout_all", Key: "X", FooterLabel: "sign out all", MenuLabel: "Sign Out All Sessions", EmptyMenuLabel: "Sign Out All Sessions",
+			PaletteTitle: "Sign Out All My Sessions", MenuGroup: 1, InContext: true, InEmptyMenu: true, InPalette: true, Destructive: true,
+			Available: func(m App) bool { return inWorkspace(m) && m.selfService && m.activeTab == TabRules },
+			InFooter:  func(m App) bool { return inWorkspace(m) && m.selfService && m.activeTab == TabRules },
+			Run:       func(m *App) tea.Cmd { return m.openSignOutAllSessionsConfirm() },
+		},
+		{
 			ID: "delete", Key: "d", FooterLabel: "delete", MenuLabel: "Delete / Revoke", PaletteTitle: "Delete / Revoke Selected Item",
 			MenuGroup: 1, InContext: true, InPalette: true, Destructive: true,
 			Available: func(m App) bool {

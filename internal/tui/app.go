@@ -501,6 +501,39 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.confirm.SetLabels("Close", "Done")
 		return m, tea.Batch(m.loadSnapshotCmd(), m.toast.Show("Rotated secret for "+msg.ClientID, toast.KindInfo, 0))
 
+	case TOTPEnrolledMsg:
+		if msg.Gen != m.sessionGen {
+			return m, nil
+		}
+		if msg.Err != nil {
+			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
+		}
+		m.openConfirm(
+			"totp.enrolled_shown",
+			"TOTP enrolled for "+msg.Username,
+			"Scan or import this URI now — it will not be shown again:\n\n"+msg.URI,
+			func(*App, bool) tea.Cmd { return nil },
+		)
+		m.confirm.SetLabels("Close", "Done")
+		return m, tea.Batch(m.loadSnapshotCmd(), m.toast.Show("Enrolled TOTP for "+msg.Username, toast.KindInfo, 0))
+
+	case RecoveryCodesGeneratedMsg:
+		if msg.Gen != m.sessionGen {
+			return m, nil
+		}
+		if msg.Err != nil {
+			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
+		}
+		body := "Save these one-time recovery codes now — they will not be shown again:\n\n" + strings.Join(msg.Codes, "\n")
+		m.openConfirm(
+			"recovery.codes_shown",
+			"Recovery codes for "+msg.Username,
+			body,
+			func(*App, bool) tea.Cmd { return nil },
+		)
+		m.confirm.SetLabels("Close", "Done")
+		return m, tea.Batch(m.loadSnapshotCmd(), m.toast.Show(fmt.Sprintf("Generated %d recovery codes for %s", len(msg.Codes), msg.Username), toast.KindInfo, 0))
+
 	case PolicyCheckDoneMsg:
 		if msg.Gen != m.sessionGen {
 			return m, nil
