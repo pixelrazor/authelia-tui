@@ -24,6 +24,7 @@ const (
 	fieldRemember
 	fieldSubmit
 	fieldDemo
+	fieldReset
 	fieldQuit
 	fieldCount
 )
@@ -34,6 +35,12 @@ type SubmitMsg struct {
 	Username string
 	Password string
 	Remember bool
+}
+
+// ResetRequestedMsg is emitted when the user clicks Reset Password on the login screen.
+type ResetRequestedMsg struct {
+	URL      string
+	Username string
 }
 
 // DemoMsg is emitted when the user chooses to launch Demo Mode.
@@ -230,6 +237,10 @@ func (m Model) Update(msg tea.Msg, zones *layout.Registry) (Model, tea.Cmd) {
 			return m.submit()
 		case "login.demo":
 			return m, func() tea.Msg { return DemoMsg{} }
+		case "login.reset":
+			return m, func() tea.Msg {
+				return ResetRequestedMsg{URL: strings.TrimSpace(m.urlInput.Value()), Username: strings.TrimSpace(m.userInput.Value())}
+			}
 		case "login.quit":
 			return m, func() tea.Msg { return QuitMsg{} }
 		}
@@ -249,6 +260,10 @@ func (m Model) Update(msg tea.Msg, zones *layout.Registry) (Model, tea.Cmd) {
 			switch m.focused {
 			case fieldDemo:
 				return m, func() tea.Msg { return DemoMsg{} }
+			case fieldReset:
+				return m, func() tea.Msg {
+					return ResetRequestedMsg{URL: strings.TrimSpace(m.urlInput.Value()), Username: strings.TrimSpace(m.userInput.Value())}
+				}
 			case fieldQuit:
 				return m, func() tea.Msg { return QuitMsg{} }
 			case fieldRemember:
@@ -342,8 +357,9 @@ func (m Model) View(width, height, originY int, zones *layout.Registry) string {
 	}
 	submitBtn := btnStyle(fieldSubmit, "login.submit").Render(submitLabel)
 	demoBtn := btnStyle(fieldDemo, "login.demo").Render("Demo Mode")
+	resetBtn := btnStyle(fieldReset, "login.reset").Render("Reset")
 	quitBtn := btnStyle(fieldQuit, "login.quit").Render("Quit")
-	buttons := lipgloss.JoinHorizontal(lipgloss.Center, submitBtn, "  ", demoBtn, "  ", quitBtn)
+	buttons := lipgloss.JoinHorizontal(lipgloss.Center, submitBtn, "  ", demoBtn, "  ", resetBtn, "  ", quitBtn)
 
 	rows := []string{
 		title,
@@ -378,10 +394,12 @@ func (m Model) View(width, height, originY int, zones *layout.Registry) string {
 		}
 		sw := lipgloss.Width(submitBtn)
 		dw := lipgloss.Width(demoBtn)
+		rw := lipgloss.Width(resetBtn)
 		qw := lipgloss.Width(quitBtn)
 		zones.Register("login.submit", layout.Rect{X: cx, Y: btnY, W: sw, H: 1})
 		zones.Register("login.demo", layout.Rect{X: cx + sw + 2, Y: btnY, W: dw, H: 1})
-		zones.Register("login.quit", layout.Rect{X: cx + sw + 2 + dw + 2, Y: btnY, W: qw, H: 1})
+		zones.Register("login.reset", layout.Rect{X: cx + sw + 2 + dw + 2, Y: btnY, W: rw, H: 1})
+		zones.Register("login.quit", layout.Rect{X: cx + sw + 2 + dw + 2 + rw + 2, Y: btnY, W: qw, H: 1})
 	}
 
 	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, card)

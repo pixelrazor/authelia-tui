@@ -124,6 +124,8 @@ type Options struct {
 type App struct {
 	opts         Options
 	backend      Backend
+	client       *authelia.Client
+	currentUser  string
 	sessionStore session.Store
 	sessionGen   uint64
 
@@ -548,10 +550,58 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.loginView.SetError(auth.FormatError(msg.Err))
 			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
 		}
+		if msg.Needs2FA {
+			return m, m.openSecondFactorModal(msg)
+		}
+		m.client = msg.Client
+		m.currentUser = msg.Username
 		m.backend = msg.Backend
+		m.selfService = !msg.IsAdmin
+		m.activeTab = TabUsers
 		m.mode = modeWorkspace
 		m.statusMsg = "Connected to " + msg.URL
+		if msg.Remember && msg.Session.Cookie != "" {
+			st := m.sessionStore
+			sess := msg.Session
+			return m, tea.Batch(
+				m.loadSnapshotCmd(),
+				func() tea.Msg {
+					_ = auth.SaveSession(context.Background(), st, sess)
+					return nil
+				},
+			)
+		}
 		return m, m.loadSnapshotCmd()
+
+	case PasswordResetDoneMsg:
+		if msg.Gen != m.sessionGen {
+			return m, nil
+		}
+		if msg.Err != nil {
+			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
+		}
+		return m, m.toast.Show(msg.Summary, toast.KindInfo, 0)
+
+	case ElevationDoneMsg:
+		if msg.Gen != m.sessionGen {
+			return m, nil
+		}
+		if msg.Err != nil {
+			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
+		}
+		m.snap.Server.ElevationActive = msg.Elevated
+		return m, m.toast.Show(msg.Summary, toast.KindInfo, 0)
+
+	case LogoutDoneMsg:
+		if msg.Gen != m.sessionGen {
+			return m, nil
+		}
+		m.client = nil
+		m.currentUser = ""
+		m.selfService = false
+		m.mode = modeLogin
+		m.statusMsg = "Signed out"
+		return m, m.loginView.Focus()
 
 	case storageSavedMsg:
 		if msg.Err != nil {
@@ -652,6 +702,9 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.statusMsg = "Demo mode — realistic Authelia dataset"
 		return m, m.loadSnapshotCmd()
 
+	case login.ResetRequestedMsg:
+		return m, m.openPasswordResetStep1(msg.URL, msg.Username)
+
 	case login.QuitMsg:
 		return m, tea.Quit
 
@@ -662,6 +715,7 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		adminURL := m.opts.Config.AdminURL
 		username := msg.Username
 		password := msg.Password
+		remember := msg.Remember
 		cfgPath := m.opts.ConfigPath
 		cfg := m.opts.Config
 		return m, func() tea.Msg {
@@ -671,17 +725,43 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if err := client.Login(ctx, username, password, msg.Remember); err != nil {
+			if err := client.Login(ctx, username, password, remember); err != nil {
 				return ConnectResultMsg{Gen: gen, Err: err}
+			}
+			st, stErr := client.GetState(ctx)
+			if stErr == nil && st.AuthenticationLevel < 2 {
+				var methods []string
+				if pcfg, cfgErr := client.GetConfiguration(ctx); cfgErr == nil {
+					methods = pcfg.AvailableMethods
+				}
+				return ConnectResultMsg{
+					Gen:          gen,
+					URL:          rawURL,
+					Username:     username,
+					Client:       client,
+					Needs2FA:     true,
+					Available2FA: methods,
+					Remember:     remember,
+				}
+			}
+			isAdmin := false
+			if info, infoErr := client.GetUserInfo(ctx); infoErr == nil && info.Administration != nil {
+				isAdmin = info.Administration.UserManagement || info.Administration.GroupManagement
 			}
 			if cfgPath != "" {
 				_ = config.SaveConnection(cfgPath, cfg, rawURL, adminURL, username)
 			}
+			lb := NewLiveBackend(client, cfg.ConfigPath, cfg.UsersFile)
+			lb.SetCLI(cfg.AutheliaBin)
 			return ConnectResultMsg{
 				Gen:      gen,
 				URL:      rawURL,
 				Username: username,
-				Backend:  NewLiveBackend(client, cfg.ConfigPath, cfg.UsersFile),
+				Backend:  lb,
+				Client:   client,
+				Session:  client.ExportSession(username),
+				IsAdmin:  isAdmin,
+				Remember: remember,
 			}
 		}
 	}

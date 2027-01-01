@@ -22,7 +22,7 @@ Changes are delivered in small, focused PRs so every step stays easy to review.
   - Ordered rule create/edit/delete/reorder with atomic `configuration.yml` write-back, subject/method pickers, and `authelia access-control check-policy` CLI integration
 - [x] **PR #4 — OIDC Clients CRUD & Secret Generator**
   - Client create/edit/delete, scopes/grants/redirect URIs, PKCE & consent policy controls, and one-time hashed client secret generation
-- [ ] **PR #5 — Live Portal Connection, Auth/2FA, Elevation & Health Probes**
+- [x] **PR #5 — Live Portal Connection, Auth/2FA, Elevation & Health Probes**
   - Live HTTP login + CSRF/cookie session persistence, 2FA (TOTP / Recovery Code / Duo), forced password change, two-step email password reset, user & admin elevation modals, segregated `admin_url` support, `/api/health` + `/api/health/verbose`
 - [ ] **PR #6 — Self-Service User Dashboard & Security / MFA / Sessions / Bans**
   - Non-admin 3-tab Self-Service mode (`Account`, `2FA & Devices`, `Sessions`), TOTP enroll/delete, WebAuthn list/rename/revoke, Recovery Codes regenerate, Duo device selection, External Identity links, regulation bans & `authelia storage` CLI adapter
@@ -34,7 +34,7 @@ Changes are delivered in small, focused PRs so every step stays easy to review.
 ### Admin Dashboard & CLI Roadmap
 | Feature | Demo Mode | Live Mode |
 | --- | :---: | :---: |
-| Segregated admin listener (`admin_url` / separate port or host) | ✅ | PR #5 |
+| Segregated admin listener (`admin_url` / separate port or host) | ✅ | ✅ |
 | Users CRUD + disable/enable + user-field metadata | ✅ | ✅ |
 | Groups CRUD + bidirectional membership sync | ✅ | ✅ |
 | Set user password / send password reset / force logout | ✅ | ✅ |
@@ -42,14 +42,14 @@ Changes are delivered in small, focused PRs so every step stays easy to review.
 | OIDC 1.0 Clients CRUD + PKCE / consent / secret hashing | ✅ | ✅ |
 | All-user Session Management (list & revoke) | ✅ | PR #6 |
 | Regulation Bans (user & IP list/add/revoke) | ✅ | PR #6 |
-| Config validation, health/provider probes & schema info | ✅ | PR #5 / #6 |
-| Admin Elevated Session gate (OTP/2FA/reauth) | Planned | PR #5 |
+| Config validation, health/provider probes & schema info | ✅ | ✅ (health/validate) |
+| Admin Elevated Session gate (OTP/2FA/reauth) | ✅ | ✅ |
 
 ### User Dashboard / Self-Service Roadmap & Web Portal
 | Feature | Demo Mode | Live Mode |
 | --- | :---: | :---: |
-| First-factor login + 2FA (TOTP, Recovery Code, Duo) | ✅ (connect UI) | PR #5 |
-| Two-step email password reset & forced password change | Planned | PR #5 |
+| First-factor login + 2FA (TOTP, Recovery Code, Duo) | ✅ | ✅ |
+| Two-step email password reset & forced password change | ✅ | ✅ (reset) |
 | Self-service Account (preferred 2FA, language/locale override) | ✅ | PR #6 |
 | TOTP view / register / delete | ✅ (view/delete) | PR #6 |
 | WebAuthn / Passkeys list / inspect / rename / revoke | ✅ | PR #6 |
