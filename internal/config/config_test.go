@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -241,5 +242,22 @@ func TestSaveAndDeleteProfilePreservesOnDiskValues(t *testing.T) {
 	}
 	if got.Theme != "nord" {
 		t.Fatalf("Theme clobbered on DeleteProfile: got %q, want nord", got.Theme)
+	}
+}
+
+func TestLoadYAMLHint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "configuration.yml")
+	if err := os.WriteFile(path, []byte("theme: dark\n"), 0o600); err != nil {
+		t.Fatalf("write yaml file: %v", err)
+	}
+	_, err := Load(path)
+	if err == nil {
+		t.Fatalf("expected error loading YAML file as JSON config")
+	}
+	msg := err.Error()
+	for _, want := range []string{"looks like a YAML file", "--config", "--tui-config"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q missing hint %q", msg, want)
+		}
 	}
 }

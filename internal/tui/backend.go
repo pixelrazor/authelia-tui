@@ -726,12 +726,29 @@ func dedupeSorted(vals []string) []string {
 // LiveBackend connects the TUI to a real Authelia server and/or local YAML
 // configuration files.
 type LiveBackend struct {
+	mu          sync.RWMutex
 	client      *authelia.Client
 	configPath  string
 	usersFile   string
 	usersStore  *authelia.UsersFileStore
 	configStore *authelia.ConfigFileStore
 	cli         *authelia.CLIRunner
+}
+
+func (l *LiveBackend) getUsersStore() *authelia.UsersFileStore {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.usersStore
+}
+
+func (l *LiveBackend) setUsersStoreIfUnset(path string) *authelia.UsersFileStore {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.usersStore == nil && path != "" {
+		l.usersFile = path
+		l.usersStore = authelia.NewUsersFileStore(path)
+	}
+	return l.usersStore
 }
 
 // NewLiveBackend constructs a [LiveBackend] backed by client and optional YAML paths.
@@ -808,6 +825,9 @@ func (l *LiveBackend) Snapshot(ctx context.Context) (authelia.Snapshot, error) {
 		snap.Rules = sum.Rules
 		snap.OIDCClients = sum.OIDCClients
 		snap.ConfigSections = sum.Sections
+		if sum.UsersFilePath != "" {
+			l.setUsersStoreIfUnset(sum.UsersFilePath)
+		}
 		if l.cli != nil && l.cli.Available() {
 			if bans, err := l.cli.BansList(ctx, l.configPath); err == nil {
 				snap.RegulationBans = bans
@@ -820,12 +840,12 @@ func (l *LiveBackend) Snapshot(ctx context.Context) (authelia.Snapshot, error) {
 			}
 		}
 	}
-	if l.usersStore != nil {
-		users, err := l.usersStore.ListUsers(ctx)
+	if us := l.getUsersStore(); us != nil {
+		users, err := us.ListUsers(ctx)
 		if err != nil {
 			return snap, err
 		}
-		groups, err := l.usersStore.ListGroups(ctx)
+		groups, err := us.ListGroups(ctx)
 		if err != nil {
 			return snap, err
 		}
@@ -847,8 +867,8 @@ func (l *LiveBackend) Snapshot(ctx context.Context) (authelia.Snapshot, error) {
 
 // CreateUser writes a new user via [UsersFileStore] or the Admin API.
 func (l *LiveBackend) CreateUser(ctx context.Context, user authelia.User) error {
-	if l.usersStore != nil {
-		return l.usersStore.CreateUser(ctx, user)
+	if us := l.getUsersStore(); us != nil {
+		return us.CreateUser(ctx, user)
 	}
 	if l.client != nil {
 		return l.client.AdminCreateUser(ctx, user, "")
@@ -858,16 +878,16 @@ func (l *LiveBackend) CreateUser(ctx context.Context, user authelia.User) error 
 
 // UpdateUser updates metadata via [UsersFileStore] preserving existing digests.
 func (l *LiveBackend) UpdateUser(ctx context.Context, user authelia.User) error {
-	if l.usersStore != nil {
-		return l.usersStore.UpdateUser(ctx, user)
+	if us := l.getUsersStore(); us != nil {
+		return us.UpdateUser(ctx, user)
 	}
 	return errors.New("users_file is required to update user metadata")
 }
 
 // DeleteUser removes username via [UsersFileStore] or the Admin API.
 func (l *LiveBackend) DeleteUser(ctx context.Context, username string) error {
-	if l.usersStore != nil {
-		return l.usersStore.DeleteUser(ctx, username)
+	if us := l.getUsersStore(); us != nil {
+		return us.DeleteUser(ctx, username)
 	}
 	if l.client != nil {
 		return l.client.AdminDeleteUser(ctx, username)
@@ -877,16 +897,16 @@ func (l *LiveBackend) DeleteUser(ctx context.Context, username string) error {
 
 // SetUserGroups updates group memberships in [UsersFileStore].
 func (l *LiveBackend) SetUserGroups(ctx context.Context, username string, groups []string) error {
-	if l.usersStore != nil {
-		return l.usersStore.SetUserGroups(ctx, username, groups)
+	if us := l.getUsersStore(); us != nil {
+		return us.SetUserGroups(ctx, username, groups)
 	}
 	return errors.New("users_file is required to update group memberships")
 }
 
 // SetUserPassword hashes and stores a password via [UsersFileStore] or Admin API.
 func (l *LiveBackend) SetUserPassword(ctx context.Context, username, newPassword, scheme string) error {
-	if l.usersStore != nil {
-		return l.usersStore.SetPassword(ctx, username, newPassword, scheme)
+	if us := l.getUsersStore(); us != nil {
+		return us.SetPassword(ctx, username, newPassword, scheme)
 	}
 	if l.client != nil {
 		return l.client.AdminChangePassword(ctx, username, newPassword)
@@ -912,8 +932,8 @@ func (l *LiveBackend) CreateGroup(ctx context.Context, group authelia.Group) err
 
 // DeleteGroup removes a group via [UsersFileStore] or the Admin API.
 func (l *LiveBackend) DeleteGroup(ctx context.Context, name string) error {
-	if l.usersStore != nil {
-		return l.usersStore.DeleteGroup(ctx, name)
+	if us := l.getUsersStore(); us != nil {
+		return us.DeleteGroup(ctx, name)
 	}
 	if l.client != nil {
 		return l.client.AdminDeleteGroup(ctx, name)
@@ -923,8 +943,8 @@ func (l *LiveBackend) DeleteGroup(ctx context.Context, name string) error {
 
 // SetGroupMembers syncs membership in [UsersFileStore].
 func (l *LiveBackend) SetGroupMembers(ctx context.Context, name string, members []string) error {
-	if l.usersStore != nil {
-		return l.usersStore.SetGroupMembers(ctx, name, members)
+	if us := l.getUsersStore(); us != nil {
+		return us.SetGroupMembers(ctx, name, members)
 	}
 	return errors.New("users_file is required to update group members")
 }

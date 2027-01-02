@@ -143,6 +143,10 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("read config %q: %w", path, err)
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext == ".yml" || ext == ".yaml" {
+			return Config{}, fmt.Errorf("parse config %q: %w (looks like a YAML file; pass Authelia's configuration.yml with --config and authelia-tui's JSON settings with --tui-config)", path, err)
+		}
 		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
 	}
 	if cfg.Theme == "" {

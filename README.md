@@ -67,9 +67,9 @@ sudo apk add --allow-untrusted authelia-tui_*_linux_amd64.apk
 # Explore immediately with zero server setup
 authelia-tui --demo
 
-# Connect to a live server or inspect local YAML config
+# Connect to a live server or inspect local YAML config (file or directory)
 authelia-tui --url https://auth.example.com --username alice
-authelia-tui --config-file /etc/authelia/configuration.yml --users-file /etc/authelia/users_database.yml
+authelia-tui --config /etc/authelia/configuration.yml
 ```
 
 ## Keybindings & Mouse Controls

@@ -4,11 +4,118 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
 )
+
+// flexStringList unmarshals a YAML scalar string, sequence of strings, or
+// nested sequence of strings (joining inner AND groups with " & ").
+type flexStringList []string
+
+func (f *flexStringList) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.ScalarNode:
+		var s string
+		if err := value.Decode(&s); err != nil {
+			return err
+		}
+		if s = strings.TrimSpace(s); s != "" {
+			*f = []string{s}
+		}
+		return nil
+	case yaml.SequenceNode:
+		out := make([]string, 0, len(value.Content))
+		for _, elem := range value.Content {
+			switch elem.Kind {
+			case yaml.ScalarNode:
+				var s string
+				if err := elem.Decode(&s); err != nil {
+					return err
+				}
+				if s = strings.TrimSpace(s); s != "" {
+					out = append(out, s)
+				}
+			case yaml.SequenceNode:
+				var nested []string
+				if err := elem.Decode(&nested); err != nil {
+					return err
+				}
+				parts := make([]string, 0, len(nested))
+				for _, p := range nested {
+					if p = strings.TrimSpace(p); p != "" {
+						parts = append(parts, p)
+					}
+				}
+				if len(parts) > 0 {
+					out = append(out, strings.Join(parts, " & "))
+				}
+			}
+		}
+		*f = out
+		return nil
+	default:
+		return nil
+	}
+}
+
+// flexQueryList unmarshals a sequence or nested sequence of [AccessRuleQuery].
+type flexQueryList []AccessRuleQuery
+
+func (f *flexQueryList) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.SequenceNode {
+		return nil
+	}
+	var out []AccessRuleQuery
+	for _, elem := range value.Content {
+		switch elem.Kind {
+		case yaml.MappingNode:
+			var q AccessRuleQuery
+			if err := elem.Decode(&q); err != nil {
+				return err
+			}
+			out = append(out, q)
+		case yaml.SequenceNode:
+			var nested []AccessRuleQuery
+			if err := elem.Decode(&nested); err != nil {
+				return err
+			}
+			out = append(out, nested...)
+		}
+	}
+	*f = out
+	return nil
+}
+
+type rawAccessRule struct {
+	Domain      flexStringList `yaml:"domain"`
+	DomainRegex flexStringList `yaml:"domain_regex"`
+	Policy      string         `yaml:"policy"`
+	Subject     flexStringList `yaml:"subject"`
+	Networks    flexStringList `yaml:"networks"`
+	Resources   flexStringList `yaml:"resources"`
+	Methods     flexStringList `yaml:"methods"`
+	Query       flexQueryList  `yaml:"query"`
+}
+
+func (r rawAccessRule) toAccessRule(idx int) AccessRule {
+	domains := slices.Clone([]string(r.Domain))
+	if len(r.DomainRegex) > 0 {
+		domains = append(domains, r.DomainRegex...)
+	}
+	return AccessRule{
+		ID:        fmt.Sprintf("rule-%d", idx+1),
+		Domains:   domains,
+		Policy:    r.Policy,
+		Subjects:  slices.Clone([]string(r.Subject)),
+		Networks:  slices.Clone([]string(r.Networks)),
+		Resources: slices.Clone([]string(r.Resources)),
+		Methods:   slices.Clone([]string(r.Methods)),
+		Query:     slices.Clone([]AccessRuleQuery(r.Query)),
+	}
+}
 
 type rawUsersFile struct {
 	Users map[string]struct {
@@ -21,11 +128,16 @@ type rawUsersFile struct {
 }
 
 type rawConfigFile struct {
-	Theme         string `yaml:"theme"`
-	Default2FA    string `yaml:"default_2fa_method"`
+	Theme                 string `yaml:"theme"`
+	Default2FA            string `yaml:"default_2fa_method"`
+	AuthenticationBackend struct {
+		File struct {
+			Path string `yaml:"path"`
+		} `yaml:"file"`
+	} `yaml:"authentication_backend"`
 	AccessControl struct {
-		DefaultPolicy string       `yaml:"default_policy"`
-		Rules         []AccessRule `yaml:"rules"`
+		DefaultPolicy string          `yaml:"default_policy"`
+		Rules         []rawAccessRule `yaml:"rules"`
 	} `yaml:"access_control"`
 	IdentityProviders struct {
 		OIDC struct {
@@ -35,6 +147,25 @@ type rawConfigFile struct {
 			} `yaml:"clients"`
 		} `yaml:"oidc"`
 	} `yaml:"identity_providers"`
+}
+
+func resolveUsersFilePath(configPath, rawPath string) string {
+	rawPath = strings.TrimSpace(rawPath)
+	if rawPath == "" {
+		return ""
+	}
+	cfgDir := filepath.Dir(configPath)
+	candidates := []string{rawPath}
+	if !filepath.IsAbs(rawPath) {
+		candidates = append(candidates, filepath.Join(cfgDir, rawPath))
+	}
+	candidates = append(candidates, filepath.Join(cfgDir, filepath.Base(rawPath)))
+	for _, c := range candidates {
+		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+			return c
+		}
+	}
+	return ""
 }
 
 // LoadUsersFile reads an Authelia users_database.yml file and returns sorted
@@ -74,6 +205,7 @@ func LoadUsersFile(ctx context.Context, path string) ([]User, error) {
 // ConfigSummary captures key sections read from configuration.yml.
 type ConfigSummary struct {
 	DefaultPolicy string
+	UsersFilePath string
 	Rules         []AccessRule
 	OIDCClients   []OIDCClient
 	Sections      []ConfigSection
@@ -98,10 +230,9 @@ func LoadConfigSummary(ctx context.Context, path string) (ConfigSummary, error) 
 	if defPolicy == "" {
 		defPolicy = "deny"
 	}
-	for i := range raw.AccessControl.Rules {
-		if raw.AccessControl.Rules[i].ID == "" {
-			raw.AccessControl.Rules[i].ID = fmt.Sprintf("rule-%d", i+1)
-		}
+	rules := make([]AccessRule, len(raw.AccessControl.Rules))
+	for i, rr := range raw.AccessControl.Rules {
+		rules[i] = rr.toAccessRule(i)
 	}
 	clients := make([]OIDCClient, 0, len(raw.IdentityProviders.OIDC.Clients))
 	for _, entry := range raw.IdentityProviders.OIDC.Clients {
@@ -109,14 +240,15 @@ func LoadConfigSummary(ctx context.Context, path string) (ConfigSummary, error) 
 		c.HasSecret = strings.TrimSpace(entry.ClientSecret) != ""
 		clients = append(clients, c)
 	}
+	usersFilePath := resolveUsersFilePath(path, raw.AuthenticationBackend.File.Path)
 	sections := []ConfigSection{
 		{
 			Name:    "access_control",
-			Summary: fmt.Sprintf("default: %s (%d rules)", defPolicy, len(raw.AccessControl.Rules)),
+			Summary: fmt.Sprintf("default: %s (%d rules)", defPolicy, len(rules)),
 			Status:  "OK",
 			Fields: []KeyValue{
 				{Key: "default_policy", Value: defPolicy},
-				{Key: "rules_count", Value: fmt.Sprintf("%d", len(raw.AccessControl.Rules))},
+				{Key: "rules_count", Value: fmt.Sprintf("%d", len(rules))},
 			},
 		},
 		{
@@ -139,7 +271,8 @@ func LoadConfigSummary(ctx context.Context, path string) (ConfigSummary, error) 
 	}
 	return ConfigSummary{
 		DefaultPolicy: defPolicy,
-		Rules:         raw.AccessControl.Rules,
+		UsersFilePath: usersFilePath,
+		Rules:         rules,
 		OIDCClients:   clients,
 		Sections:      sections,
 	}, nil

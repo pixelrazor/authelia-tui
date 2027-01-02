@@ -153,3 +153,61 @@ identity_providers:
 		t.Fatalf("LoadConfigSummary = (%+v, %v)", sum, err)
 	}
 }
+
+func TestLoadRealWorldAutheliaYAML(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := filepath.Join(dir, "users_database.yml")
+	if err := os.WriteFile(usersPath, []byte("users: {}\n"), 0o600); err != nil {
+		t.Fatalf("write users file: %v", err)
+	}
+	cfgPath := filepath.Join(dir, "configuration.yml")
+	cfgYAML := `theme: auto
+authentication_backend:
+  file:
+    path: /nonexistent/container/path/users_database.yml
+access_control:
+  default_policy: two_factor
+  rules:
+    - domain: public.example.com
+      policy: bypass
+      subject: user:alice
+    - domain_regex:
+        - '^app[0-9]+\.example\.com$'
+      policy: two_factor
+      subject:
+        - ['group:admins', 'group:dev']
+        - 'user:bob'
+      query:
+        - - operator: equal
+            key: mode
+            value: debug
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatalf("write cfg file: %v", err)
+	}
+	sum, err := LoadConfigSummary(context.Background(), cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfigSummary failed: %v", err)
+	}
+	if sum.UsersFilePath != usersPath {
+		t.Fatalf("UsersFilePath = %q, want %q", sum.UsersFilePath, usersPath)
+	}
+	if len(sum.Rules) != 2 {
+		t.Fatalf("len(Rules) = %d, want 2", len(sum.Rules))
+	}
+	if len(sum.Rules[0].Domains) != 1 || sum.Rules[0].Domains[0] != "public.example.com" {
+		t.Fatalf("rule 0 domains = %v", sum.Rules[0].Domains)
+	}
+	if len(sum.Rules[0].Subjects) != 1 || sum.Rules[0].Subjects[0] != "user:alice" {
+		t.Fatalf("rule 0 subjects = %v", sum.Rules[0].Subjects)
+	}
+	if len(sum.Rules[1].Domains) != 1 || sum.Rules[1].Domains[0] != `^app[0-9]+\.example\.com$` {
+		t.Fatalf("rule 1 domain_regex = %v", sum.Rules[1].Domains)
+	}
+	if len(sum.Rules[1].Subjects) != 2 || sum.Rules[1].Subjects[0] != "group:admins & group:dev" {
+		t.Fatalf("rule 1 subjects = %v", sum.Rules[1].Subjects)
+	}
+	if len(sum.Rules[1].Query) != 1 || sum.Rules[1].Query[0].Key != "mode" {
+		t.Fatalf("rule 1 query = %+v", sum.Rules[1].Query)
+	}
+}
