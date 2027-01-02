@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/pixelrazor/authelia-tui/internal/config"
+	"github.com/pixelrazor/authelia-tui/internal/logging"
 	"github.com/pixelrazor/authelia-tui/internal/session"
 	"github.com/pixelrazor/authelia-tui/internal/tui/components/confirm"
 	"github.com/pixelrazor/authelia-tui/internal/tui/components/contextmenu"
@@ -173,5 +175,59 @@ func TestAppKeyboardMouseDividerThemeAndKeyring(t *testing.T) {
 	app = next.(App)
 	if app.themeName != "catppuccin-latte" && app.themeName != "catppuccin-mocha" {
 		t.Fatalf("unexpected auto theme: %q", app.themeName)
+	}
+}
+
+func TestCtrlCFromModalAndMultilineSnapshotError(t *testing.T) {
+	ring := logging.NewRingBuffer(100)
+	logger, _, err := logging.NewTUI(logging.Options{Level: "debug", Ring: ring})
+	if err != nil {
+		t.Fatalf("logging.NewTUI: %v", err)
+	}
+	app := New(Options{Demo: true, NoProbe: true, Logger: logger, LogRing: ring})
+	next, _ := app.Update(tea.WindowSizeMsg{Width: 100, Height: 26})
+	app = next.(App)
+
+	// Ctrl+C must quit immediately even when a confirm modal is open.
+	app.openConfirm("test.quit", "Confirm", "Wait", func(*App, bool) tea.Cmd { return nil })
+	_, quitCmd := app.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if quitCmd == nil {
+		t.Fatalf("expected ctrl+c to return tea.Quit even when modal is open")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg from ctrl+c, got %T", quitCmd())
+	}
+	app.closeAllOverlays()
+
+	// Multi-line SnapshotLoadedMsg error must log, stay single-line in status bar, and keep UI responsive.
+	var lines []string
+	for range 20 {
+		lines = append(lines, "yaml: unmarshal error line detail")
+	}
+	multiErr := errors.New(strings.Join(lines, "\n"))
+	next, _ = app.Update(SnapshotLoadedMsg{Gen: app.sessionGen, Err: multiErr})
+	app = next.(App)
+	if ring.Len() == 0 || !strings.Contains(strings.Join(ring.Lines(), "\n"), "failed to load snapshot") {
+		t.Fatalf("expected error logged to ring buffer, got %v", ring.Lines())
+	}
+	if len(app.snap.LastValidation) != 1 || app.snap.LastValidation[0].Section != "load" {
+		t.Fatalf("expected load error recorded in LastValidation, got %+v", app.snap.LastValidation)
+	}
+	rendered := app.View().Content
+	gotLines := strings.Count(rendered, "\n") + 1
+	if gotLines > 26 {
+		t.Fatalf("multi-line error overflowed viewport height: got %d lines, want <= 26", gotLines)
+	}
+
+	// Keys must remain responsive after the error.
+	next, _ = app.Update(tea.KeyPressMsg{Code: '6', Text: "6"})
+	app = next.(App)
+	if app.activeTab != TabConfig {
+		t.Fatalf("expected tab switch to TabConfig, got %v", app.activeTab)
+	}
+	next, _ = app.Update(tea.KeyPressMsg{Code: '~', Text: "~"})
+	app = next.(App)
+	if !app.logDrawer.IsOpen() {
+		t.Fatalf("expected ~ to open debug log drawer")
 	}
 }

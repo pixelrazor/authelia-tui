@@ -829,15 +829,15 @@ func (l *LiveBackend) Snapshot(ctx context.Context) (authelia.Snapshot, error) {
 			l.setUsersStoreIfUnset(sum.UsersFilePath)
 		}
 		if l.cli != nil && l.cli.Available() {
-			if bans, err := l.cli.BansList(ctx, l.configPath); err == nil {
+			cliCtx, cliCancel := context.WithTimeout(ctx, 3*time.Second)
+			if bans, err := l.cli.BansList(cliCtx, l.configPath); err == nil {
 				snap.RegulationBans = bans
 			}
-			if schema, err := l.cli.SchemaInfo(ctx, l.configPath); err == nil {
+			if schema, err := l.cli.SchemaInfo(cliCtx, l.configPath); err == nil {
 				snap.Server.SchemaVersion = schema
+				snap.Server.AuthLogEntriesCount = authelia.ParseAuthLogCount(schema)
 			}
-			if n, err := l.cli.AuthLogStats(ctx, l.configPath); err == nil {
-				snap.Server.AuthLogEntriesCount = n
-			}
+			cliCancel()
 		}
 	}
 	if us := l.getUsersStore(); us != nil {

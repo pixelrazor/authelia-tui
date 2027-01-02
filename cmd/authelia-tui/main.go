@@ -149,6 +149,17 @@ func main() {
 		os.Exit(1)
 	}
 	defer func() { _ = closeLog() }()
+	logger.Info("starting authelia-tui",
+		"version", version,
+		"demo", *flagDemo,
+		"config_path", cfg.ConfigPath,
+		"users_file", cfg.UsersFile,
+		"url", cfg.URL,
+		"admin_url", cfg.AdminURL,
+		"theme", cfg.Theme,
+		"mouse", cfg.MouseEnabled(),
+		"log_level", logOpts.Level,
+	)
 
 	reg := theme.NewRegistry()
 	if cfg.CustomThemePath != "" {

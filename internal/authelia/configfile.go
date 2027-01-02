@@ -61,6 +61,20 @@ func (f *flexStringList) UnmarshalYAML(value *yaml.Node) error {
 	}
 }
 
+type rawAccessRuleQuery struct {
+	Operator string         `yaml:"operator"`
+	Key      string         `yaml:"key"`
+	Value    flexStringList `yaml:"value"`
+}
+
+func (q rawAccessRuleQuery) toAccessRuleQuery() AccessRuleQuery {
+	return AccessRuleQuery{
+		Operator: q.Operator,
+		Key:      q.Key,
+		Value:    strings.Join([]string(q.Value), ", "),
+	}
+}
+
 // flexQueryList unmarshals a sequence or nested sequence of [AccessRuleQuery].
 type flexQueryList []AccessRuleQuery
 
@@ -72,17 +86,19 @@ func (f *flexQueryList) UnmarshalYAML(value *yaml.Node) error {
 	for _, elem := range value.Content {
 		switch elem.Kind {
 		case yaml.MappingNode:
-			var q AccessRuleQuery
+			var q rawAccessRuleQuery
 			if err := elem.Decode(&q); err != nil {
 				return err
 			}
-			out = append(out, q)
+			out = append(out, q.toAccessRuleQuery())
 		case yaml.SequenceNode:
-			var nested []AccessRuleQuery
+			var nested []rawAccessRuleQuery
 			if err := elem.Decode(&nested); err != nil {
 				return err
 			}
-			out = append(out, nested...)
+			for _, q := range nested {
+				out = append(out, q.toAccessRuleQuery())
+			}
 		}
 	}
 	*f = out
@@ -117,13 +133,45 @@ func (r rawAccessRule) toAccessRule(idx int) AccessRule {
 	}
 }
 
+type rawOIDCClient struct {
+	ClientID            string         `yaml:"client_id"`
+	ClientName          string         `yaml:"client_name"`
+	ClientSecret        string         `yaml:"client_secret"`
+	Public              bool           `yaml:"public"`
+	AuthorizationPolicy string         `yaml:"authorization_policy"`
+	ConsentMode         string         `yaml:"consent_mode"`
+	RequirePKCE         bool           `yaml:"require_pkce"`
+	PKCEChallengeMethod string         `yaml:"pkce_challenge_method"`
+	RedirectURIs        flexStringList `yaml:"redirect_uris"`
+	Scopes              flexStringList `yaml:"scopes"`
+	GrantTypes          flexStringList `yaml:"grant_types"`
+	TokenAuthMethod     string         `yaml:"token_endpoint_auth_method"`
+}
+
+func (r rawOIDCClient) toOIDCClient() OIDCClient {
+	return OIDCClient{
+		ClientID:            r.ClientID,
+		ClientName:          r.ClientName,
+		Public:              r.Public,
+		HasSecret:           strings.TrimSpace(r.ClientSecret) != "",
+		AuthorizationPolicy: r.AuthorizationPolicy,
+		ConsentMode:         r.ConsentMode,
+		RequirePKCE:         r.RequirePKCE,
+		PKCEChallengeMethod: r.PKCEChallengeMethod,
+		RedirectURIs:        slices.Clone([]string(r.RedirectURIs)),
+		Scopes:              slices.Clone([]string(r.Scopes)),
+		GrantTypes:          slices.Clone([]string(r.GrantTypes)),
+		TokenAuthMethod:     r.TokenAuthMethod,
+	}
+}
+
 type rawUsersFile struct {
 	Users map[string]struct {
-		DisplayName string   `yaml:"displayname"`
-		Email       string   `yaml:"email"`
-		Groups      []string `yaml:"groups"`
-		Disabled    bool     `yaml:"disabled"`
-		Password    string   `yaml:"password"`
+		DisplayName string         `yaml:"displayname"`
+		Email       string         `yaml:"email"`
+		Groups      flexStringList `yaml:"groups"`
+		Disabled    bool           `yaml:"disabled"`
+		Password    string         `yaml:"password"`
 	} `yaml:"users"`
 }
 
@@ -141,10 +189,7 @@ type rawConfigFile struct {
 	} `yaml:"access_control"`
 	IdentityProviders struct {
 		OIDC struct {
-			Clients []struct {
-				OIDCClient   `yaml:",inline"`
-				ClientSecret string `yaml:"client_secret"`
-			} `yaml:"clients"`
+			Clients []rawOIDCClient `yaml:"clients"`
 		} `yaml:"oidc"`
 	} `yaml:"identity_providers"`
 }
@@ -190,7 +235,7 @@ func LoadUsersFile(ctx context.Context, path string) ([]User, error) {
 			Username:       uname,
 			DisplayName:    entry.DisplayName,
 			Email:          entry.Email,
-			Groups:         slices.Clone(entry.Groups),
+			Groups:         slices.Clone([]string(entry.Groups)),
 			Disabled:       entry.Disabled,
 			PasswordSet:    entry.Password != "",
 			PasswordScheme: scheme,
@@ -236,9 +281,7 @@ func LoadConfigSummary(ctx context.Context, path string) (ConfigSummary, error) 
 	}
 	clients := make([]OIDCClient, 0, len(raw.IdentityProviders.OIDC.Clients))
 	for _, entry := range raw.IdentityProviders.OIDC.Clients {
-		c := entry.OIDCClient
-		c.HasSecret = strings.TrimSpace(entry.ClientSecret) != ""
-		clients = append(clients, c)
+		clients = append(clients, entry.toOIDCClient())
 	}
 	usersFilePath := resolveUsersFilePath(path, raw.AuthenticationBackend.File.Path)
 	sections := []ConfigSection{

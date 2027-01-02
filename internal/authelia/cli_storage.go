@@ -145,15 +145,21 @@ func (r *CLIRunner) AuthLogStats(ctx context.Context, configPath string) (int, e
 	if err != nil {
 		return 0, fmt.Errorf("authelia storage auth log stats: %w", err)
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	return ParseAuthLogCount(string(out)), nil
+}
+
+// ParseAuthLogCount extracts the authentication log entry count from
+// `authelia storage schema-info` output.
+func ParseAuthLogCount(out string) int {
+	for _, line := range strings.Split(out, "\n") {
 		lower := strings.ToLower(line)
 		if strings.Contains(lower, "authentication") && strings.Contains(lower, "log") {
 			for _, f := range strings.Fields(line) {
 				if n, parseErr := strconv.Atoi(strings.Trim(f, ",:;")); parseErr == nil {
-					return n, nil
+					return n
 				}
 			}
 		}
 	}
-	return 0, nil
+	return 0
 }

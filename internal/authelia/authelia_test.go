@@ -157,8 +157,12 @@ identity_providers:
 func TestLoadRealWorldAutheliaYAML(t *testing.T) {
 	dir := t.TempDir()
 	usersPath := filepath.Join(dir, "users_database.yml")
-	if err := os.WriteFile(usersPath, []byte("users: {}\n"), 0o600); err != nil {
+	if err := os.WriteFile(usersPath, []byte("users:\n  alice:\n    displayname: Alice\n    email: alice@example.com\n    groups: admins\n"), 0o600); err != nil {
 		t.Fatalf("write users file: %v", err)
+	}
+	users, err := LoadUsersFile(context.Background(), usersPath)
+	if err != nil || len(users) != 1 || len(users[0].Groups) != 1 || users[0].Groups[0] != "admins" {
+		t.Fatalf("LoadUsersFile scalar group = (%+v, %v)", users, err)
 	}
 	cfgPath := filepath.Join(dir, "configuration.yml")
 	cfgYAML := `theme: auto
@@ -180,7 +184,15 @@ access_control:
       query:
         - - operator: equal
             key: mode
-            value: debug
+            value: [debug, verbose]
+identity_providers:
+  oidc:
+    clients:
+      - client_id: app
+        client_name: App
+        redirect_uris: https://app.example.com/cb
+        scopes: openid
+        grant_types: authorization_code
 `
 	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
 		t.Fatalf("write cfg file: %v", err)
@@ -207,7 +219,10 @@ access_control:
 	if len(sum.Rules[1].Subjects) != 2 || sum.Rules[1].Subjects[0] != "group:admins & group:dev" {
 		t.Fatalf("rule 1 subjects = %v", sum.Rules[1].Subjects)
 	}
-	if len(sum.Rules[1].Query) != 1 || sum.Rules[1].Query[0].Key != "mode" {
+	if len(sum.Rules[1].Query) != 1 || sum.Rules[1].Query[0].Key != "mode" || sum.Rules[1].Query[0].Value != "debug, verbose" {
 		t.Fatalf("rule 1 query = %+v", sum.Rules[1].Query)
+	}
+	if len(sum.OIDCClients) != 1 || len(sum.OIDCClients[0].RedirectURIs) != 1 || len(sum.OIDCClients[0].Scopes) != 1 {
+		t.Fatalf("unexpected scalar oidc client: %+v", sum.OIDCClients)
 	}
 }
