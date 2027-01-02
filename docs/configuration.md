@@ -2,6 +2,8 @@
 
 `authelia-tui` stores preferences in `os.UserConfigDir()/authelia-tui/config.json` (with `0700` directory and `0600` file permissions). All writes use atomic temp-file + `os.Rename`, and updates like saving a theme or active profile are field-scoped so transient CLI flags are never persisted.
 
+Use `--config <path>` (or `--config-file <path>`) to point at Authelia's `configuration.yml` (or a directory containing it), and `--tui-config <path>` to override `authelia-tui`'s own JSON settings file.
+
 ## Example `config.json`
 
 ```json

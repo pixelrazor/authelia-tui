@@ -94,3 +94,31 @@ func TestConfigFileStoreOIDCClientsAndSecretRotation(t *testing.T) {
 		t.Fatalf("DeleteOIDCClient failed: %v", err)
 	}
 }
+
+func TestConfigFileStoreGuardsTemplatedConfig(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "configuration.yml")
+	initial := `jwt_secret: {{ secret "/run/secrets/jwt_secret" }}
+access_control:
+  default_policy: deny
+  rules: []
+`
+	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+		t.Fatalf("write templated config: %v", err)
+	}
+	store := NewConfigFileStore(path)
+	err := store.CreateRule(ctx, AccessRule{Domains: []string{"app.example.com"}, Policy: "two_factor"})
+	if err == nil {
+		t.Fatalf("expected error writing to templated config")
+	}
+	if !strings.Contains(err.Error(), "template syntax") {
+		t.Fatalf("expected template-guard message, got %v", err)
+	}
+	after, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatalf("read config after guarded write: %v", readErr)
+	}
+	if string(after) != initial {
+		t.Fatalf("templated config was modified on disk:\n%s", string(after))
+	}
+}

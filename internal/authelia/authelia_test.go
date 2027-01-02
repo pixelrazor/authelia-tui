@@ -153,3 +153,146 @@ identity_providers:
 		t.Fatalf("LoadConfigSummary = (%+v, %v)", sum, err)
 	}
 }
+
+func TestLoadRealWorldAutheliaYAML(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := filepath.Join(dir, "users_database.yml")
+	if err := os.WriteFile(usersPath, []byte("users:\n  alice:\n    displayname: Alice\n    email: alice@example.com\n    groups: admins\n"), 0o600); err != nil {
+		t.Fatalf("write users file: %v", err)
+	}
+	users, err := LoadUsersFile(context.Background(), usersPath)
+	if err != nil || len(users) != 1 || len(users[0].Groups) != 1 || users[0].Groups[0] != "admins" {
+		t.Fatalf("LoadUsersFile scalar group = (%+v, %v)", users, err)
+	}
+	cfgPath := filepath.Join(dir, "configuration.yml")
+	cfgYAML := `theme: auto
+authentication_backend:
+  file:
+    path: /nonexistent/container/path/users_database.yml
+access_control:
+  default_policy: two_factor
+  rules:
+    - domain: public.example.com
+      policy: bypass
+      subject: user:alice
+    - domain_regex:
+        - '^app[0-9]+\.example\.com$'
+      policy: two_factor
+      subject:
+        - ['group:admins', 'group:dev']
+        - 'user:bob'
+      query:
+        - - operator: equal
+            key: mode
+            value: [debug, verbose]
+identity_providers:
+  oidc:
+    clients:
+      - client_id: app
+        client_name: App
+        redirect_uris: https://app.example.com/cb
+        scopes: openid
+        grant_types: authorization_code
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatalf("write cfg file: %v", err)
+	}
+	sum, err := LoadConfigSummary(context.Background(), cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfigSummary failed: %v", err)
+	}
+	if sum.UsersFilePath != usersPath {
+		t.Fatalf("UsersFilePath = %q, want %q", sum.UsersFilePath, usersPath)
+	}
+	if len(sum.Rules) != 2 {
+		t.Fatalf("len(Rules) = %d, want 2", len(sum.Rules))
+	}
+	if len(sum.Rules[0].Domains) != 1 || sum.Rules[0].Domains[0] != "public.example.com" {
+		t.Fatalf("rule 0 domains = %v", sum.Rules[0].Domains)
+	}
+	if len(sum.Rules[0].Subjects) != 1 || sum.Rules[0].Subjects[0] != "user:alice" {
+		t.Fatalf("rule 0 subjects = %v", sum.Rules[0].Subjects)
+	}
+	if len(sum.Rules[1].Domains) != 1 || sum.Rules[1].Domains[0] != `^app[0-9]+\.example\.com$` {
+		t.Fatalf("rule 1 domain_regex = %v", sum.Rules[1].Domains)
+	}
+	if len(sum.Rules[1].Subjects) != 2 || sum.Rules[1].Subjects[0] != "group:admins & group:dev" {
+		t.Fatalf("rule 1 subjects = %v", sum.Rules[1].Subjects)
+	}
+	if len(sum.Rules[1].Query) != 1 || sum.Rules[1].Query[0].Key != "mode" || sum.Rules[1].Query[0].Value != "debug, verbose" {
+		t.Fatalf("rule 1 query = %+v", sum.Rules[1].Query)
+	}
+	if len(sum.OIDCClients) != 1 || len(sum.OIDCClients[0].RedirectURIs) != 1 || len(sum.OIDCClients[0].Scopes) != 1 {
+		t.Fatalf("unexpected scalar oidc client: %+v", sum.OIDCClients)
+	}
+}
+
+func TestLoadTemplatedSecretsConfig(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "configuration.yml")
+	cfgYAML := `theme: auto
+jwt_secret: {{ secret "/run/secrets/jwt_secret" }}
+session:
+  secret: {{ env "SESSION_SECRET" }}
+notifier:
+  smtp:
+    password: !secret /run/secrets/smtp_password
+access_control:
+  default_policy: deny
+  rules:
+    - domain: app.example.com
+      policy: two_factor
+      subject: group:admins
+identity_providers:
+  oidc:
+    jwks:
+      - key: |
+          {{ secret "/run/secrets/oidc_key" | mindent 10 "|" | msquote }}
+    {{- if env "ENABLE_OIDC" }}
+    clients:
+      - client_id: grafana
+        client_name: Grafana
+        client_secret: {{ secret "/run/secrets/grafana_secret" }}
+        public: {{ env "IS_PUBLIC" }}
+        authorization_policy: two_factor
+        redirect_uris:
+          - https://{{ env "APP_HOST" }}/callback
+        scopes: [openid, profile, email]
+    {{- end }}
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatalf("write templated cfg: %v", err)
+	}
+	sum, err := LoadConfigSummary(context.Background(), cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfigSummary templated failed: %v", err)
+	}
+	if !sum.Templated {
+		t.Fatalf("expected Templated=true")
+	}
+	if len(sum.Rules) != 1 || sum.Rules[0].Policy != "two_factor" {
+		t.Fatalf("unexpected rules: %+v", sum.Rules)
+	}
+	if len(sum.OIDCClients) != 1 {
+		t.Fatalf("expected 1 OIDC client, got %+v", sum.OIDCClients)
+	}
+	c := sum.OIDCClients[0]
+	if c.ClientID != "grafana" || !c.HasSecret || c.Public {
+		t.Fatalf("unexpected OIDC client: %+v", c)
+	}
+	if len(c.RedirectURIs) != 1 || c.RedirectURIs[0] != "https://authelia-template/callback" {
+		t.Fatalf("unexpected redirect URI: %+v", c.RedirectURIs)
+	}
+	foundTemplateField := false
+	for _, sec := range sum.Sections {
+		if sec.Name == "general" {
+			for _, f := range sec.Fields {
+				if f.Key == "template_filters" {
+					foundTemplateField = true
+				}
+			}
+		}
+	}
+	if !foundTemplateField {
+		t.Fatalf("expected template_filters field in general section, got %+v", sum.Sections)
+	}
+}

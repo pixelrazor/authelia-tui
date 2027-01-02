@@ -266,7 +266,8 @@ func New(opts Options) App {
 // asynchronously (with a short timeout), and loads initial workspace data.
 func (m App) Init() tea.Cmd {
 	cmds := []tea.Cmd{tea.RequestBackgroundColor}
-	if !m.opts.NoProbe {
+	yamlOnly := m.opts.Config.URL == "" && (m.opts.Config.ConfigPath != "" || m.opts.Config.UsersFile != "") && !m.opts.Demo
+	if !m.opts.NoProbe && !yamlOnly {
 		cmds = append(cmds, m.probeStorageCmd())
 	}
 	if m.mode == modeWorkspace {
@@ -406,6 +407,10 @@ func (m *App) rebuildViewItems() {
 
 // Update routes messages, overlays, chrome controls, and sub-views cleanly.
 func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// Always allow Ctrl+C to quit immediately regardless of open modals or filter focus.
+	if kp, ok := msg.(tea.KeyPressMsg); ok && kp.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
 	// Always handle toast ticks, window resize, and background color detection.
 	switch msg := msg.(type) {
 	case toast.DismissMsg:
@@ -430,6 +435,7 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Store != nil {
 			m.sessionStore = msg.Store
 		}
+		m.opts.Logger.Debug("storage probe completed", "policy", string(m.sessionStore.Policy()), "keyring_ok", msg.KeyringOK)
 		m.loginView.SetStorageHint(m.sessionStore.Policy(), msg.Hint)
 		if !msg.KeyringOK && !m.opts.Config.KeyringPrompted && !m.hasOpenModal() {
 			m.opts.Config.KeyringPrompted = true
@@ -462,7 +468,14 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Err != nil {
-			m.errMsg = auth.FormatError(msg.Err)
+			m.opts.Logger.Error("failed to load snapshot", "err", msg.Err)
+			m.snap.LastValidation = []authelia.ValidationIssue{{
+				Severity: "error",
+				Section:  "load",
+				Message:  msg.Err.Error(),
+			}}
+			m.rebuildViewItems()
+			m.errMsg = auth.FormatError(msg.Err) + " (press ~ for logs)"
 			return m, m.toast.Show(m.errMsg, toast.KindError, 0)
 		}
 		m.errMsg = ""
@@ -476,6 +489,7 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Err != nil {
+			m.opts.Logger.Error("mutation failed", "summary", msg.Summary, "err", msg.Err)
 			m.errMsg = auth.FormatError(msg.Err)
 			return m, m.toast.Show(m.errMsg, toast.KindError, 0)
 		}
@@ -490,6 +504,7 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Err != nil {
+			m.opts.Logger.Error("oidc secret rotation failed", "client_id", msg.ClientID, "err", msg.Err)
 			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
 		}
 		m.openConfirm(
@@ -506,6 +521,7 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Err != nil {
+			m.opts.Logger.Error("totp enrollment failed", "username", msg.Username, "err", msg.Err)
 			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
 		}
 		m.openConfirm(
@@ -522,6 +538,7 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Err != nil {
+			m.opts.Logger.Error("recovery code generation failed", "username", msg.Username, "err", msg.Err)
 			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
 		}
 		body := "Save these one-time recovery codes now — they will not be shown again:\n\n" + strings.Join(msg.Codes, "\n")
@@ -539,6 +556,7 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Err != nil {
+			m.opts.Logger.Error("policy check failed", "err", msg.Err)
 			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
 		}
 		summary := fmt.Sprintf("Policy: %s — %s", strings.ToUpper(msg.Result.Policy), msg.Result.Reason)
@@ -554,6 +572,7 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Err != nil {
+			m.opts.Logger.Error("config validation failed", "err", msg.Err)
 			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
 		}
 		m.snap.LastValidation = msg.Issues
@@ -568,6 +587,7 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Err != nil {
+			m.opts.Logger.Error("health check failed", "err", msg.Err)
 			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
 		}
 		m.snap.Health = msg.Health
@@ -580,6 +600,7 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.loginView.SetBusy(false)
 		if msg.Err != nil {
+			m.opts.Logger.Error("portal connect failed", "url", msg.URL, "err", msg.Err)
 			m.loginView.SetError(auth.FormatError(msg.Err))
 			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
 		}
@@ -611,6 +632,7 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Err != nil {
+			m.opts.Logger.Error("password reset failed", "step", msg.Step, "err", msg.Err)
 			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
 		}
 		return m, m.toast.Show(msg.Summary, toast.KindInfo, 0)
@@ -620,6 +642,7 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Err != nil {
+			m.opts.Logger.Error("session elevation failed", "err", msg.Err)
 			return m, m.toast.Show(auth.FormatError(msg.Err), toast.KindError, 0)
 		}
 		m.snap.Server.ElevationActive = msg.Elevated
@@ -1060,12 +1083,27 @@ func (m App) renderTabBar(width int) string {
 	return m.styles.TabBar.Width(width).Render(lipgloss.JoinHorizontal(lipgloss.Left, rendered...))
 }
 
-func (m App) renderStatusLine(width int) string {
-	status := m.statusMsg
-	if m.toast.Active() {
-		status = m.toast.View()
-	} else if m.errMsg != "" {
-		status = m.styles.BadgeErr.Render("ERROR") + " " + m.errMsg
+func singleLineTruncate(s string, maxWidth int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if maxWidth > 0 && lipgloss.Width(s) > maxWidth {
+		runes := []rune(s)
+		for len(runes) > 0 && lipgloss.Width(string(runes))+1 > maxWidth {
+			runes = runes[:len(runes)-1]
+		}
+		return string(runes) + "…"
 	}
-	return m.styles.StatusBar.Width(width).Render(status)
+	return s
+}
+
+func (m App) renderStatusLine(width int) string {
+	avail := max(width-2, 16)
+	status := singleLineTruncate(m.statusMsg, avail)
+	if m.toast.Active() {
+		status = m.toast.ViewWidth(avail)
+	} else if m.errMsg != "" {
+		badge := m.styles.BadgeErr.Render("ERROR")
+		msgW := max(avail-lipgloss.Width(badge)-1, 8)
+		status = badge + " " + singleLineTruncate(m.errMsg, msgW)
+	}
+	return m.styles.StatusBar.Width(width).MaxHeight(1).Render(status)
 }

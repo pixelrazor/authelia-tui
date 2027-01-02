@@ -3,9 +3,11 @@
 package toast
 
 import (
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/pixelrazor/authelia-tui/internal/theme"
 )
@@ -83,17 +85,31 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	return m, nil
 }
 
-// View renders the toast banner, or an empty string when inactive.
+// View renders the toast banner collapsed to a single line, or an empty string when inactive.
 func (m Model) View() string {
+	return m.ViewWidth(0)
+}
+
+// ViewWidth renders the toast banner collapsed to a single line and truncated
+// to fit within maxWidth when maxWidth > 0.
+func (m Model) ViewWidth(maxWidth int) string {
 	if !m.active || m.text == "" {
 		return ""
 	}
+	text := strings.Join(strings.Fields(m.text), " ")
+	if maxWidth > 0 && lipgloss.Width(text) > maxWidth {
+		runes := []rune(text)
+		for len(runes) > 0 && lipgloss.Width(string(runes))+1 > maxWidth {
+			runes = runes[:len(runes)-1]
+		}
+		text = string(runes) + "…"
+	}
 	switch m.kind {
 	case KindWarn:
-		return m.styles.ToastWarn.Render(m.text)
+		return m.styles.ToastWarn.Render(text)
 	case KindError:
-		return m.styles.ToastErr.Render(m.text)
+		return m.styles.ToastErr.Render(text)
 	default:
-		return m.styles.ToastOK.Render(m.text)
+		return m.styles.ToastOK.Render(text)
 	}
 }
