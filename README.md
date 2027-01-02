@@ -76,7 +76,7 @@ authelia-tui --config /etc/authelia/configuration.yml
 
 | Action | Key / Mouse |
 | --- | --- |
-| Switch tabs | `1`–`6` or click tab |
+| Switch tabs | `1`–`6`, `←`/`→`, `h`/`l`, or click tab |
 | Navigate / select | `↑`/`↓`, `j`/`k`, click row, `400ms` double-click edit |
 | Scroll detail / list | Wheel over either pane (no focus click needed), `J`/`K` |
 | Resize split pane | Drag the vertical divider |
