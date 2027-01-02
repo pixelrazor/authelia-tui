@@ -226,3 +226,73 @@ identity_providers:
 		t.Fatalf("unexpected scalar oidc client: %+v", sum.OIDCClients)
 	}
 }
+
+func TestLoadTemplatedSecretsConfig(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "configuration.yml")
+	cfgYAML := `theme: auto
+jwt_secret: {{ secret "/run/secrets/jwt_secret" }}
+session:
+  secret: {{ env "SESSION_SECRET" }}
+notifier:
+  smtp:
+    password: !secret /run/secrets/smtp_password
+access_control:
+  default_policy: deny
+  rules:
+    - domain: app.example.com
+      policy: two_factor
+      subject: group:admins
+identity_providers:
+  oidc:
+    jwks:
+      - key: |
+          {{ secret "/run/secrets/oidc_key" | mindent 10 "|" | msquote }}
+    {{- if env "ENABLE_OIDC" }}
+    clients:
+      - client_id: grafana
+        client_name: Grafana
+        client_secret: {{ secret "/run/secrets/grafana_secret" }}
+        public: {{ env "IS_PUBLIC" }}
+        authorization_policy: two_factor
+        redirect_uris:
+          - https://{{ env "APP_HOST" }}/callback
+        scopes: [openid, profile, email]
+    {{- end }}
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatalf("write templated cfg: %v", err)
+	}
+	sum, err := LoadConfigSummary(context.Background(), cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfigSummary templated failed: %v", err)
+	}
+	if !sum.Templated {
+		t.Fatalf("expected Templated=true")
+	}
+	if len(sum.Rules) != 1 || sum.Rules[0].Policy != "two_factor" {
+		t.Fatalf("unexpected rules: %+v", sum.Rules)
+	}
+	if len(sum.OIDCClients) != 1 {
+		t.Fatalf("expected 1 OIDC client, got %+v", sum.OIDCClients)
+	}
+	c := sum.OIDCClients[0]
+	if c.ClientID != "grafana" || !c.HasSecret || c.Public {
+		t.Fatalf("unexpected OIDC client: %+v", c)
+	}
+	if len(c.RedirectURIs) != 1 || c.RedirectURIs[0] != "https://authelia-template/callback" {
+		t.Fatalf("unexpected redirect URI: %+v", c.RedirectURIs)
+	}
+	foundTemplateField := false
+	for _, sec := range sum.Sections {
+		if sec.Name == "general" {
+			for _, f := range sec.Fields {
+				if f.Key == "template_filters" {
+					foundTemplateField = true
+				}
+			}
+		}
+	}
+	if !foundTemplateField {
+		t.Fatalf("expected template_filters field in general section, got %+v", sum.Sections)
+	}
+}

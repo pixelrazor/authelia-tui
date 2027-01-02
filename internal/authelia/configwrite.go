@@ -1,6 +1,7 @@
 package authelia
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -138,6 +139,9 @@ func (s *ConfigFileStore) readDocLocked() (*yaml.Node, error) {
 			}, nil
 		}
 		return nil, fmt.Errorf("read config file %q: %w", s.path, err)
+	}
+	if bytes.Contains(data, []byte("{{")) && bytes.Contains(data, []byte("}}")) {
+		return nil, fmt.Errorf("parse config %q: file uses Authelia Go template syntax ({{ ... }}); in-place YAML writes are disabled to avoid corrupting templates", s.path)
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {

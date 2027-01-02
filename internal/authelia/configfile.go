@@ -1,6 +1,7 @@
 package authelia
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -10,6 +11,30 @@ import (
 
 	"go.yaml.in/yaml/v4"
 )
+
+// flexBool unmarshals standard YAML booleans, "true"/"false" strings, and
+// tolerates Authelia template placeholders as false.
+type flexBool bool
+
+func (b *flexBool) UnmarshalYAML(value *yaml.Node) error {
+	var raw string
+	if err := value.Decode(&raw); err != nil {
+		var bv bool
+		if value.Decode(&bv) == nil {
+			*b = flexBool(bv)
+			return nil
+		}
+		*b = false
+		return nil //nolint:nilerr // tolerate template placeholders as false
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "yes", "on", "1":
+		*b = true
+	default:
+		*b = false
+	}
+	return nil
+}
 
 // flexStringList unmarshals a YAML scalar string, sequence of strings, or
 // nested sequence of strings (joining inner AND groups with " & ").
@@ -137,10 +162,10 @@ type rawOIDCClient struct {
 	ClientID            string         `yaml:"client_id"`
 	ClientName          string         `yaml:"client_name"`
 	ClientSecret        string         `yaml:"client_secret"`
-	Public              bool           `yaml:"public"`
+	Public              flexBool       `yaml:"public"`
 	AuthorizationPolicy string         `yaml:"authorization_policy"`
 	ConsentMode         string         `yaml:"consent_mode"`
-	RequirePKCE         bool           `yaml:"require_pkce"`
+	RequirePKCE         flexBool       `yaml:"require_pkce"`
 	PKCEChallengeMethod string         `yaml:"pkce_challenge_method"`
 	RedirectURIs        flexStringList `yaml:"redirect_uris"`
 	Scopes              flexStringList `yaml:"scopes"`
@@ -152,11 +177,11 @@ func (r rawOIDCClient) toOIDCClient() OIDCClient {
 	return OIDCClient{
 		ClientID:            r.ClientID,
 		ClientName:          r.ClientName,
-		Public:              r.Public,
+		Public:              bool(r.Public),
 		HasSecret:           strings.TrimSpace(r.ClientSecret) != "",
 		AuthorizationPolicy: r.AuthorizationPolicy,
 		ConsentMode:         r.ConsentMode,
-		RequirePKCE:         r.RequirePKCE,
+		RequirePKCE:         bool(r.RequirePKCE),
 		PKCEChallengeMethod: r.PKCEChallengeMethod,
 		RedirectURIs:        slices.Clone([]string(r.RedirectURIs)),
 		Scopes:              slices.Clone([]string(r.Scopes)),
@@ -251,9 +276,178 @@ func LoadUsersFile(ctx context.Context, path string) ([]User, error) {
 type ConfigSummary struct {
 	DefaultPolicy string
 	UsersFilePath string
+	Templated     bool
 	Rules         []AccessRule
 	OIDCClients   []OIDCClient
 	Sections      []ConfigSection
+}
+
+func leadingSpaces(line string) int {
+	n := 0
+	for n < len(line) && (line[n] == ' ' || line[n] == '\t') {
+		n++
+	}
+	return n
+}
+
+func startsYAMLBlockScalar(line string) bool {
+	trimmed := strings.TrimSpace(stripUnquotedComment(line))
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return false
+	}
+	// Look for block scalar indicator after ':' or '-' list marker.
+	idx := strings.LastIndexAny(trimmed, ":-")
+	if idx < 0 || idx+1 >= len(trimmed) {
+		return false
+	}
+	val := strings.TrimSpace(trimmed[idx+1:])
+	if val == "" {
+		return false
+	}
+	if val[0] != '|' && val[0] != '>' {
+		return false
+	}
+	for _, ch := range val[1:] {
+		if ch != '-' && ch != '+' && (ch < '0' || ch > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func stripUnquotedComment(line string) string {
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inDouble {
+			if escaped {
+				escaped = false
+				continue
+			}
+			switch c {
+			case '\\':
+				escaped = true
+			case '"':
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				if i+1 < len(line) && line[i+1] == '\'' {
+					i++
+					continue
+				}
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		case '#':
+			if i == 0 || line[i-1] == ' ' || line[i-1] == '\t' {
+				return line[:i]
+			}
+		}
+	}
+	return line
+}
+
+func sanitizeTemplateLine(line string) string {
+	trimmed := strings.TrimSpace(line)
+	if strings.HasPrefix(trimmed, "{{") && strings.HasSuffix(trimmed, "}}") {
+		return line[:leadingSpaces(line)] + "# authelia-template"
+	}
+	var out strings.Builder
+	out.Grow(len(line))
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inDouble {
+			out.WriteByte(c)
+			if escaped {
+				escaped = false
+				continue
+			}
+			switch c {
+			case '\\':
+				escaped = true
+			case '"':
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			out.WriteByte(c)
+			if c == '\'' {
+				if i+1 < len(line) && line[i+1] == '\'' {
+					out.WriteByte('\'')
+					i++
+					continue
+				}
+				inSingle = false
+			}
+			continue
+		}
+		if c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+			out.WriteString(line[i:])
+			break
+		}
+		if c == '"' {
+			inDouble = true
+			out.WriteByte(c)
+			continue
+		}
+		if c == '\'' {
+			inSingle = true
+			out.WriteByte(c)
+			continue
+		}
+		if c == '{' && i+1 < len(line) && line[i+1] == '{' {
+			end := strings.Index(line[i+2:], "}}")
+			out.WriteString("authelia-template")
+			if end < 0 {
+				break
+			}
+			i += 2 + end + 1
+			continue
+		}
+		out.WriteByte(c)
+	}
+	return out.String()
+}
+
+// preprocessAutheliaTemplateYAML replaces unquoted Go template expressions in
+// memory only (never reading or evaluating secret files) so standard YAML
+// parsing can inspect Authelia configs that use {{ secret ... }} / {{ env ... }}.
+func preprocessAutheliaTemplateYAML(data []byte) []byte {
+	lines := strings.Split(string(data), "\n")
+	inBlock := false
+	blockParentIndent := 0
+	for i, line := range lines {
+		if inBlock {
+			if strings.TrimSpace(line) == "" || leadingSpaces(line) > blockParentIndent {
+				continue
+			}
+			inBlock = false
+		}
+		if startsYAMLBlockScalar(line) {
+			inBlock = true
+			blockParentIndent = leadingSpaces(line)
+			continue
+		}
+		if strings.Contains(line, "{{") {
+			lines[i] = sanitizeTemplateLine(line)
+		}
+	}
+	return []byte(strings.Join(lines, "\n"))
 }
 
 // LoadConfigSummary reads configuration.yml into a structured [ConfigSummary]
@@ -268,8 +462,16 @@ func LoadConfigSummary(ctx context.Context, path string) (ConfigSummary, error) 
 		return ConfigSummary{}, fmt.Errorf("read config file %q: %w", path, err)
 	}
 	var raw rawConfigFile
+	templated := false
 	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return ConfigSummary{}, fmt.Errorf("parse config file %q: %w", path, err)
+		if !bytes.Contains(data, []byte("{{")) {
+			return ConfigSummary{}, fmt.Errorf("parse config file %q: %w", path, err)
+		}
+		raw = rawConfigFile{}
+		if retryErr := yaml.Unmarshal(preprocessAutheliaTemplateYAML(data), &raw); retryErr != nil {
+			return ConfigSummary{}, fmt.Errorf("parse config file %q: %w", path, err)
+		}
+		templated = true
 	}
 	defPolicy := raw.AccessControl.DefaultPolicy
 	if defPolicy == "" {
@@ -284,6 +486,16 @@ func LoadConfigSummary(ctx context.Context, path string) (ConfigSummary, error) 
 		clients = append(clients, entry.toOIDCClient())
 	}
 	usersFilePath := resolveUsersFilePath(path, raw.AuthenticationBackend.File.Path)
+	generalFields := []KeyValue{
+		{Key: "theme", Value: raw.Theme},
+		{Key: "default_2fa_method", Value: raw.Default2FA},
+	}
+	if templated {
+		generalFields = append(generalFields, KeyValue{
+			Key:   "template_filters",
+			Value: "detected (read-only write guard)",
+		})
+	}
 	sections := []ConfigSection{
 		{
 			Name:    "access_control",
@@ -306,15 +518,13 @@ func LoadConfigSummary(ctx context.Context, path string) (ConfigSummary, error) 
 			Name:    "general",
 			Summary: fmt.Sprintf("theme: %s", raw.Theme),
 			Status:  "OK",
-			Fields: []KeyValue{
-				{Key: "theme", Value: raw.Theme},
-				{Key: "default_2fa_method", Value: raw.Default2FA},
-			},
+			Fields:  generalFields,
 		},
 	}
 	return ConfigSummary{
 		DefaultPolicy: defPolicy,
 		UsersFilePath: usersFilePath,
+		Templated:     templated,
 		Rules:         rules,
 		OIDCClients:   clients,
 		Sections:      sections,
