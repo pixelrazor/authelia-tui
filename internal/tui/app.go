@@ -6,6 +6,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -908,6 +909,14 @@ func (m App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+		switch kp.String() {
+		case "left", "h":
+			m.stepTab(-1)
+			return m, nil
+		case "right", "l":
+			m.stepTab(1)
+			return m, nil
+		}
 		if cmd, matched := m.matchWorkspaceAction(kp); matched {
 			return m, cmd
 		}
@@ -923,6 +932,17 @@ func (m App) visibleTabs() []Tab {
 		return selfTabs()
 	}
 	return adminTabs()
+}
+
+func (m *App) stepTab(delta int) {
+	tabs := m.visibleTabs()
+	idx := slices.Index(tabs, m.activeTab)
+	next := idx + delta
+	if idx < 0 || next < 0 || next >= len(tabs) {
+		return
+	}
+	m.activeTab = tabs[next]
+	m.rebuildViewItems()
 }
 
 func tabIndexFromKey(k string) int {

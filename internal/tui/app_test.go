@@ -231,3 +231,74 @@ func TestCtrlCFromModalAndMultilineSnapshotError(t *testing.T) {
 		t.Fatalf("expected ~ to open debug log drawer")
 	}
 }
+
+func TestArrowKeyTabNavigationNoWrap(t *testing.T) {
+	app := New(Options{Demo: true, NoProbe: true})
+	next, _ := app.Update(app.loadSnapshotCmd()())
+	app = next.(App)
+
+	// Clamp at left edge (no wrap-around to TabConfig).
+	next, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	app = next.(App)
+	if app.activeTab != TabUsers {
+		t.Fatalf("left at first tab wrapped to %v, want TabUsers", app.activeTab)
+	}
+
+	// Step forward through all 6 admin tabs using right and l.
+	want := []Tab{TabGroups, TabRules, TabOIDC, TabSecurity, TabConfig}
+	for i, w := range want {
+		key := tea.KeyPressMsg{Code: tea.KeyRight}
+		if i%2 == 1 {
+			key = tea.KeyPressMsg{Code: 'l', Text: "l"}
+		}
+		next, _ = app.Update(key)
+		app = next.(App)
+		if app.activeTab != w {
+			t.Fatalf("step %d got tab %v, want %v", i, app.activeTab, w)
+		}
+	}
+
+	// Clamp at right edge (no wrap-around to TabUsers).
+	next, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	app = next.(App)
+	if app.activeTab != TabConfig {
+		t.Fatalf("right at last tab wrapped to %v, want TabConfig", app.activeTab)
+	}
+
+	// Step back using left and h.
+	next, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	app = next.(App)
+	if app.activeTab != TabSecurity {
+		t.Fatalf("left from TabConfig got %v, want TabSecurity", app.activeTab)
+	}
+	next, _ = app.Update(tea.KeyPressMsg{Code: 'h', Text: "h"})
+	app = next.(App)
+	if app.activeTab != TabOIDC {
+		t.Fatalf("h from TabSecurity got %v, want TabOIDC", app.activeTab)
+	}
+
+	// Open modal intercepts left/right instead of switching tabs.
+	app.openConfirm("modal.block", "Confirm", "Stay on tab", func(*App, bool) tea.Cmd { return nil })
+	next, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	app = next.(App)
+	if app.activeTab != TabOIDC {
+		t.Fatalf("right inside open modal switched tab to %v, want TabOIDC", app.activeTab)
+	}
+	app.closeAllOverlays()
+
+	// Self-Service mode (3 tabs) clamps at TabUsers and TabRules.
+	app.selfService = true
+	app.activeTab = TabUsers
+	next, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	app = next.(App)
+	if app.activeTab != TabUsers {
+		t.Fatalf("self-service left at first tab got %v, want TabUsers", app.activeTab)
+	}
+	for range 5 {
+		next, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+		app = next.(App)
+	}
+	if app.activeTab != TabRules {
+		t.Fatalf("self-service right past last tab got %v, want TabRules", app.activeTab)
+	}
+}
